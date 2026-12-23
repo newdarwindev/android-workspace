@@ -1,0 +1,9 @@
+ceddc837ea742da7c06eb88f894ef710d51bb8b8b91b571b534cc68435fc5116  golang-1.27-go_1.27.5-1_amd64.deb
+9ce83b80d888118713cbeb05b060e7c848ff2de74adb7adab9521fce94b013ab  golang-1.27-src_1.27.5-1_all.deb
+d1c34f75706e21b44e8316b304313e03e66f0188b8e03ad98d55dbf3f00250e5  golang-github-anmitsu-go-shlex-dev_0.0~git20200514.38f4b40-2_all.deb
+0f6cf3c3e3d81559400f5b4a8d1489c188aa788b06b632ba1f8ccec1de9fb730  golang-github-creack-pty-dev_1.1.21-1_all.deb
+636a124bd4288f6f20ab96a328f653fc592130be32f814f2799abcec588186aa  golang-github-gliderlabs-ssh-dev_0.3.8-2_all.deb
+2f584fd262bfc5feee8f37429088b1bcf380181ee143ca4825de609cc3c12a10  golang-golang-x-crypto-dev_1%3a0.58.0-1_all.deb
+a22c9250fed0513d661a8faddcb22a173c15b2e8da4a84918484f37e8e795c35  golang-golang-x-sys-dev_0.50.0+dfsg-1_all.deb
+0aea545555a30fca7484f112d8487d8342215a9b8c5c3bc26a85d940420e0676  golang-golang-x-term-dev_0.48.0-1_all.deb
+3035e2be52486cdd2a360bb4ca4f47505cb283dd506f03461fe62845e04f190c  golang-golang-x-text-dev_0.44.0-1_all.deb
