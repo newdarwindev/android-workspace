@@ -2,6 +2,7 @@
 
 import os
 import signal
+import subprocess
 import time
 
 import gi
@@ -31,6 +32,7 @@ window.android, .android .panel { background-color:#10151e; color:#e6edf5; }
 .android button.selected { color:#eef6ff; background-color:#354e70;
                            box-shadow:inset 0 -2px #83bdff; }
 .android button:checked { color:#0b2924; background-color:#68dcac; box-shadow:none; }
+.android button.selected:checked { box-shadow:inset 0 -3px #3079bd; }
 .android button:checked:hover { background-color:#91ecc6; }
 .android .head .live { color:#68dcac; }
 .android .head .wait { color:#f4c27b; }
@@ -284,7 +286,11 @@ class Console(Window):
 
     def select_pane(self, role):
         if self.ready:
-            zoom(self.session, role)
+            _, modifiers = Gtk.get_current_event_state()
+            try:
+                zoom(self.session, role, shift=bool(modifiers & Gdk.ModifierType.SHIFT_MASK))
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                self.app.warn(f"Changing panes for {self.session} failed ({exc})")
         elif self.hold and role == "shell":
             self.again()
         # Read the result immediately, including a failed or ignored command.
@@ -293,15 +299,15 @@ class Console(Window):
         self.app.sync_panes()
         self.term.grab_focus()
 
-    def show_selection(self, role, expanded):
+    def show_selection(self, role, picked):
         if not self.ready:
-            role, expanded = None, False
-        if self.selection == (role, expanded):
+            role, picked = None, frozenset()
+        if self.selection == (role, picked):
             return
-        if self.selection and self.selection[1] and not expanded:
+        if self.selection and len(self.selection[1]) == 1 and len(picked) != 1:
             # Apply a deferred resize after unzooming from the keyboard.
             self.layout_key = None
-        self.selection = role, expanded
+        self.selection = role, picked
         for name, (selector, title) in self.selectors.items():
             selected = name == role
             ctx = selector.get_style_context()
@@ -311,10 +317,11 @@ class Console(Window):
                 ctx.remove_class("selected")
             # set_active also emits clicked. Never send a second zoom command.
             with selector.handler_block(selector.action_id):
-                selector.set_active(selected and expanded)
+                selector.set_active(name in picked)
             if self.ready:
-                action = "Restore split" if selected and expanded else "Expand pane"
-                describe(selector, f"{title} · {action}")
+                action = "Restore split" if picked == {name} else "Expand pane"
+                toggle = "remove" if name in picked else "add"
+                describe(selector, f"{title} · {action}\nShift-click to {toggle} this pane")
 
     def change_link(self, phone, mirror):
         # Keep the VTE child and tmux client across a USB/Wi-Fi handoff.
@@ -474,7 +481,7 @@ class Console(Window):
         for name, (selector, _) in self.selectors.items():
             selector.set_visible(name == "shell" or self.ready)
         if not self.ready:
-            self.show_selection(None, False)
+            self.show_selection(None, frozenset())
             hint = "Attach · Reopen the saved tmux session" if self.hold else text
             describe(self.selectors["shell"][0], hint)
 

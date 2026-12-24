@@ -7,6 +7,6 @@ xvfb-run -a env AW_TEST_XVFB=1 GDK_BACKEND=x11 PYTHONPATH=src/android_workspace 
   /usr/bin/python3 -B -m unittest discover -s tests -v
 ```
 
-The tests check gapless tiling, rotation, pausing, keyboard and pointer settings, toolbar selection, zoom and pane resizing. The tmux test uses a temporary socket and `cat` processes. The GTK check uses the virtual display. No physical phones, existing tmux sessions or XFCE preferences are used.
+The tests check gapless tiling, rotation, pausing, keyboard and pointer settings, toolbar selection, zoom and pane resizing. The tmux tests exercise every Shift-click pair and verify that resizing or restoring the split preserves the running jobs. They use temporary sockets and `cat` processes. The GTK check uses the virtual display. No physical phones, existing tmux sessions or XFCE preferences are used.
 
 For a headless run without GTK, omit `xvfb-run -a env AW_TEST_XVFB=1 GDK_BACKEND=x11`. The toolbar check will be skipped.

@@ -7,6 +7,8 @@ import os
 import re
 import subprocess
 import sys
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from registry import associations
@@ -15,6 +17,9 @@ from workspaces import runtime
 ROOT = Path(__file__).resolve().parent
 CMD = ["/usr/bin/tmux", "-L", "android"]
 ROLES = [("shell", "SSH"), ("stats", "System  ·  2.5s"), ("logs", "Logcat  ·  system + crash")]
+ORDER = tuple(role for role, _ in ROLES)
+# A two-pane split keeps the third job alive in a marked tmux window.
+PHONE_WINDOWS = "#{||:#{==:#{window_index},0},#{==:#{@android_parked},1}}"
 
 
 def env():
@@ -40,10 +45,17 @@ def pane_cmd(name, role):
     return ["/usr/bin/python3", "-Bu", str(ROOT / "pane.py"), name, role]
 
 
-def ensure(name):
-    valid(name)
+@contextmanager
+def _layout_lock():
+    """Serialize desktop changes with the hub's session repair pass."""
     with (runtime() / "tmux.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def ensure(name):
+    valid(name)
+    with _layout_lock():
         target = "=" + name
         if run("has-session", "-t", target, check=False).returncode:
             # Do not let new-session create an unmanaged server in a race with systemd.
@@ -64,9 +76,9 @@ def ensure(name):
             run("set-option", "-t", target + ":", "@phone_session", "1")
         if run("show-options", "-qv", "-t", target + ":", "@phone_session").stdout.strip() != "1":
             raise RuntimeError("Refusing to reuse an unrelated tmux session")
-        win = target + ":0"
         rows = run(
-            "list-panes", "-t", win, "-F", "#{pane_id} #{pane_dead} #{@android_pane}"
+            "list-panes", "-s", "-t", target + ":", "-f", PHONE_WINDOWS,
+            "-F", "#{pane_id} #{pane_dead} #{@android_pane}",
         ).stdout.splitlines()
         byrole = {r.split()[2]: r.split()[:2] for r in rows if len(r.split()) == 3}
         if not byrole and len(rows) == 1:
@@ -104,8 +116,13 @@ def ensure(name):
 
 
 def balance(name):
-    """Fit the three existing panes to the actual tmux client, preserving zoom."""
+    """Fit the visible panes to the actual tmux client, preserving zoom."""
     valid(name)
+    with _layout_lock():
+        _balance(name)
+
+
+def _balance(name):
     win = "=" + name + ":0"
     lines = run(
         "list-panes", "-t", win, "-F",
@@ -114,16 +131,22 @@ def balance(name):
         check=False,
     ).stdout.splitlines()
     parts = [r.split() for r in lines]
-    if len(parts) != 3 or any(len(row) != 7 or row[4] != "0" for row in parts):
+    if len(parts) not in (2, 3) or any(len(row) != 7 or row[4] != "0" for row in parts):
         return
-    if [row[1] for row in parts] != ["shell", "stats", "logs"]:
+    roles = [row[1] for row in parts]
+    if roles != [role for role in ORDER if role in roles]:
         return
     width, height = map(int, parts[0][5:])
-    shell, stats, logs = (row[0] for row in parts)
     # Cells are roughly twice as tall as they are wide. Only split across
     # a landscape terminal, leaving at least 44 columns for the gauges.
     # Each pane uses one title row.
-    if width >= 100 and height >= 16 and width >= height * 2.5:
+    wide = width >= 100 and height >= 16 and width >= height * 2.5
+    if len(parts) == 2:
+        layout = "even-horizontal" if wide else "even-vertical"
+        run("select-layout", "-t", win, layout, check=False)
+        return
+    shell, stats, logs = (row[0] for row in parts)
+    if wide:
         left = round((width - 1) * 0.55)
         top = min(21, round((height - 2) * 0.55))
         if int(parts[0][2]) == left and int(parts[1][3]) == top:
@@ -168,45 +191,95 @@ def size_client(pid, active):
     return False
 
 
-def pane_states():
-    """Read selection and zoom for every phone in one tmux request."""
+@dataclass
+class PaneView:
+    ids: dict[str, str] = field(default_factory=dict)
+    active: str = ""
+    parked: str = ""
+    zoomed: bool = False
+    all_picked: bool = False
+
+    @property
+    def picked(self):
+        if self.zoomed:
+            return frozenset([self.active])
+        if self.parked or self.all_picked:
+            return frozenset(self.ids) - {self.parked}
+        return frozenset()
+
+
+def _views():
+    """Read the actual split, focus and zoom for every managed phone in one request."""
     result = run(
-        "list-windows", "-a", "-f", "#{==:#{window_index},0}",
-        "-F", "#{session_name} #{@android_pane} #{window_zoomed_flag}",
+        "list-panes", "-a", "-f", "#{&&:#{==:#{@phone_session},1}," + PHONE_WINDOWS + "}",
+        "-F", "#{session_name}\t#{window_index}\t#{pane_id}\t#{@android_pane}\t"
+        "#{pane_active}\t#{window_zoomed_flag}\t#{?@android_all_picked,1,0}",
         check=False,
     )
-    states = {}
+    views = {}
     for line in result.stdout.splitlines():
-        fields = line.split()
-        if len(fields) == 3:
-            name, role, zoomed = fields
-            states[name] = (role, zoomed == "1")
-    return states
-
-
-def zoom(name, role):
-    valid(name)
-    target = "=" + name + ":0"
-    rows = run(
-        "list-panes",
-        "-t",
-        target,
-        "-F",
-        "#{pane_id} #{@android_pane} #{pane_active} #{window_zoomed_flag}",
-        check=False,
-    ).stdout
-    for line in rows.splitlines():
-        fields = line.split()
-        if len(fields) != 4 or fields[1] != role:
+        fields = line.split("\t")
+        if len(fields) != 7:
             continue
-        pid, _, selected, zoomed = fields
-        if zoomed == "1":
-            run("resize-pane", "-Z", "-t", pid, check=False)
-            if selected == "1":
-                run("select-pane", "-t", target + ".0", check=False)
-                return
-        run("select-pane", "-t", pid, ";", "resize-pane", "-Z", "-t", pid, check=False)
+        name, index, pid, role, active, zoomed, all_picked = fields
+        view = views.setdefault(name, PaneView())
+        view.ids[role] = pid
+        if index != "0":
+            view.parked = role
+        elif active == "1":
+            view.active = role
+            view.zoomed = zoomed == "1"
+            view.all_picked = all_picked == "1"
+    return views
+
+
+def pane_states():
+    return {name: (view.active, view.picked) for name, view in _views().items()}
+
+
+def _restore_pane(view):
+    """Join the hidden pane back in Shell, System, Logcat order."""
+    role = view.parked
+    ids = view.ids
+    after = "shell" if role == "stats" else "stats"
+    run("join-pane", "-dv", "-s", ids[role], "-t", ids[after])
+    if role == "shell":
+        # join-pane inserts after its target in tmux's pane index order,
+        # even with -b. Keep the shell first for subsequent layouts.
+        run("swap-pane", "-d", "-s", ids["shell"], "-t", ids["stats"])
+
+
+def zoom(name, role, *, shift=False):
+    """Click to zoom/restore. Shift-click toggles membership in a split."""
+    valid(name)
+    if role not in ORDER:
         return
+    with _layout_lock():
+        view = _views().get(name)
+        if not view or not view.active or set(view.ids) != set(ORDER):
+            return
+        if shift:
+            picked = view.picked ^ {role}
+        else:
+            picked = set() if view.picked == {role} else {role}
+        hidden = next(r for r in ORDER if r not in picked) if len(picked) == 2 else ""
+        focus = view.active if view.active in picked else next((r for r in ORDER if r in picked), "shell")
+        win = "=" + name + ":0"
+        if view.zoomed:
+            run("resize-pane", "-Z", "-t", view.ids[view.active])
+        if view.parked and view.parked != hidden:
+            _restore_pane(view)
+        if hidden and hidden != view.parked:
+            pid = view.ids[hidden]
+            run("break-pane", "-d", "-s", pid, "-t", "=" + name + ":", "-n", "Android hidden", ";",
+                "set-option", "-w", "-t", pid, "@android_parked", "1")
+        # Distinguish an explicit three-way selection from the default split.
+        run("set-option", "-w", "-t", win, "@android_all_picked", str(int(len(picked) == len(ORDER))), ";",
+            "select-window", "-t", win, ";", "select-pane", "-t", view.ids[focus])
+        if view.parked != hidden:
+            _balance(name)
+        if len(picked) == 1:
+            run("resize-pane", "-Z", "-t", view.ids[focus])
 
 
 def attach(name):

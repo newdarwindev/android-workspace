@@ -41,7 +41,7 @@ class ConsoleTests(unittest.TestCase):
         flags, _, decor, *_ = desktop.prop("_MOTIF_WM_HINTS", desktop.win(c.xid))
         self.assertTrue(flags & 2)
         self.assertEqual(decor, 110)
-        c.show_selection("shell", False)
+        c.show_selection("shell", frozenset())
         shell = c.selectors["shell"][0]
         self.assertTrue(shell.get_style_context().has_class("selected"))
         self.assertFalse(shell.get_active())
@@ -49,15 +49,33 @@ class ConsoleTests(unittest.TestCase):
             self.assertIsNone(b.get_label())
             self.assertTrue(b.get_accessible().get_name())
             b.clicked()
-            c.show_selection(role, True)
-            zoom.assert_called_once_with("test", role)
+            c.show_selection(role, frozenset([role]))
+            zoom.assert_called_once_with("test", role, shift=False)
             zoom.reset_mock()
             self.assertEqual([k for k, (btn, _) in c.selectors.items() if btn.get_active()], [role])
             self.assertIn("Restore split", b.get_tooltip_text())
-        c.show_selection("stats", False)
+        with patch.object(Gtk, "get_current_event_state", return_value=(True, Gdk.ModifierType.SHIFT_MASK)):
+            shell.clicked()
+        zoom.assert_called_once_with("test", "shell", shift=True)
+        zoom.reset_mock()
+        c.show_selection("logs", frozenset({"shell", "logs"}))
+        self.assertEqual({k for k, (btn, _) in c.selectors.items() if btn.get_active()}, {"shell", "logs"})
+        self.assertFalse(shell.get_style_context().has_class("selected"))
+        self.assertTrue(c.selectors["logs"][0].get_style_context().has_class("selected"))
+        self.assertIn("Shift-click to remove", shell.get_tooltip_text())
+        self.assertIn("Shift-click to add", c.selectors["stats"][0].get_tooltip_text())
+
+        c.show_selection("stats", frozenset())
         zoom.assert_not_called()
         self.assertFalse(any(btn.get_active() for btn, _ in c.selectors.values()))
         self.assertTrue(c.selectors["stats"][0].get_style_context().has_class("selected"))
+
+        # A click during disconnect should undo GTK's optimistic toggle.
+        zoom.side_effect = RuntimeError("No tmux session")
+        app.sync_panes.side_effect = lambda: c.show_selection("stats", frozenset())
+        shell.clicked()
+        self.assertFalse(shell.get_active())
+        app.warn.assert_called_once()
 
         self.assertEqual(c.font_size, 8.5)
         mask = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK

@@ -72,7 +72,7 @@ class App:
     def sync_panes(self):
         states = pane_states()
         for c in self.panels.values():
-            c.show_selection(*states.get(c.session, (None, False)))
+            c.show_selection(*states.get(c.session, (None, frozenset())))
         self.next_pane_check = time.monotonic() + 0.45
 
     def open(self):

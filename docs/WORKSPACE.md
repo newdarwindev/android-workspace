@@ -33,11 +33,13 @@ Match each mirror to its terminal by the emoji in the title. Hover over the icon
 | Circular arrow | Restart just this mirror. |
 | Pause or play | Pause, resume or show the mirrors on this desktop. |
 
-A **blue underline** marks the selected pane in split view. A **solid mint background** marks an expanded pane. Click that icon again to restore the split, or click another pane icon to expand it instead. The icons also follow selection and zoom changes made in tmux.
+Click a pane icon to expand it. **Shift-click** another icon to show both panes. For example, click Shell and Shift-click Logcat to watch logs while you type. Shift-click any icon to add or remove that pane. Click a single expanded icon again or deselect the last pane to restore the default three-pane view.
+
+A **mint background** marks each pane you picked. A **blue underline** shows which pane has focus. The icons also follow focus and zoom changes made in tmux. Each phone remembers its own selection across terminal reattachments. Hidden panes keep running.
 
 All mirrors use absolute mouse input. Move directly from one phone to another without a release key. Click and drag on the mirror to send touch input. Changing keyboard mode leaves the mouse free.
 
-Narrow terminals stack the three panes. Wide, short terminals give the shell the full height on the left and put System above Logcat on the right.
+Narrow terminals stack the visible panes. Wide, short terminals show two panes side by side. With all three visible, the shell occupies the left side and System sits above Logcat on the right.
 
 1. **SSH** runs an interactive Android shell. Click this pane before typing. Exiting it starts a fresh shell.
 2. **System** refreshes CPU, RAM, swap, load, network and uptime roughly every 2.5 seconds. Storage capacity, battery and temperature refresh about every 10 seconds. Larger panes show per-core and clock readings, disk activity, system versions and trends where available.
