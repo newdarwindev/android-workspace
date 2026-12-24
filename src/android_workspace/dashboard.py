@@ -15,6 +15,7 @@ from Xlib import error
 from arrange import cells
 from wireless import enrolled
 from console import Console, GLib, Gtk, Welcome, css
+from mux import pane_states
 from phones import DeviceError, phones
 from registry import associations, icons, ordered
 from screen import Mirror, Owner, profile
@@ -57,6 +58,7 @@ class App:
         self.index = None
         self.stopped = False
         self.next_scan = 0
+        self.next_pane_check = 0
         self.exitcode = 0
 
     def warn(self, message):
@@ -66,6 +68,12 @@ class App:
 
     def take(self):
         self.active = self.owner.claim(True)
+
+    def sync_panes(self):
+        states = pane_states()
+        for c in self.panels.values():
+            c.show_selection(*states.get(c.session, (None, False)))
+        self.next_pane_check = time.monotonic() + 0.45
 
     def open(self):
         if self.index is not None:
@@ -148,7 +156,6 @@ class App:
             c.mirror.can_start = counts[p.serial] == 1
             if icon != c.icon:
                 c.icon = icon
-                c.symbol.set_text(icon)
                 c.win.set_title(icon + "  SSH  ·  " + p.model)
                 c.mirror.icon = icon
                 c.mirror.restart()
@@ -236,11 +243,18 @@ class App:
         else:
             ratios = [c.mirror.view_ratio() if self.active else c.mirror.profile.ratio
                       for c in self.panels.values()]
-            pairs = cells(area, ratios, mirrors=self.active)
+            paused = {
+                i for i, c in enumerate(self.panels.values())
+                if c.mirror.pause or c.mirror.waiting or not c.mirror.can_start
+            }
+            pairs = cells(area, ratios, mirrors=self.active, paused=paused)
             for c, (screen, terminal) in zip(self.panels.values(), pairs, strict=True):
                 c.put(self.index, terminal, check)
                 c.mirror.tick(self.active, self.index, screen, check)
                 c.refresh(self.active, terminal)
+            # Also follow Ctrl+B z, mouse selection and other tmux clients.
+            if exposed and self.panels and (want or now >= self.next_pane_check):
+                self.sync_panes()
         return True
 
 

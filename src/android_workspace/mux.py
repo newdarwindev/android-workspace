@@ -104,27 +104,43 @@ def ensure(name):
 
 
 def balance(name):
-    """Recover from a resize that left the log pane with only one text row."""
+    """Fit the three existing panes to the actual tmux client, preserving zoom."""
     valid(name)
     win = "=" + name + ":0"
-    lines = run("list-panes", "-t", win, "-F",
-        "#{pane_id} #{@android_pane} #{pane_height} #{window_zoomed_flag}",
-        check=False).stdout.splitlines()
+    lines = run(
+        "list-panes", "-t", win, "-F",
+        "#{pane_id} #{@android_pane} #{pane_width} #{pane_height} "
+        "#{window_zoomed_flag} #{window_width} #{window_height}",
+        check=False,
+    ).stdout.splitlines()
     parts = [r.split() for r in lines]
-    if len(parts) != 3 or any(len(row) != 4 or row[3] != "0" for row in parts):
+    if len(parts) != 3 or any(len(row) != 7 or row[4] != "0" for row in parts):
         return
     if [row[1] for row in parts] != ["shell", "stats", "logs"]:
         return
-    heights = [int(row[2]) for row in parts]
-    h = sum(heights)
-    if h < 10:
-        return
-    logs = max(3, round(h * .24))
-    stats = max(4, round(h * .36))
-    shell = h - logs - stats
-    if any(abs(a - b) > 1 for a,b in zip(heights,(shell,stats,logs))):
-        run("resize-pane", "-t", parts[2][0], "-y", str(logs), ";",
-            "resize-pane", "-t", parts[0][0], "-y", str(shell), check=False)
+    width, height = map(int, parts[0][5:])
+    shell, stats, logs = (row[0] for row in parts)
+    # Cells are roughly twice as tall as they are wide. Only split across
+    # a landscape terminal, leaving at least 44 columns for the gauges.
+    # Each pane uses one title row.
+    if width >= 100 and height >= 16 and width >= height * 2.5:
+        left = round((width - 1) * 0.55)
+        top = min(21, round((height - 2) * 0.55))
+        if int(parts[0][2]) == left and int(parts[1][3]) == top:
+            return
+        run("select-layout", "-t", win, "main-vertical", ";",
+            "resize-pane", "-t", shell, "-x", str(left), ";",
+            "resize-pane", "-t", stats, "-y", str(top), check=False)
+    elif height >= 13:
+        rows = height - 3
+        bottom = max(3, round(rows * 0.25))
+        middle = min(21, max(4, round(rows * 0.35)))
+        top = rows - middle - bottom
+        if all(int(p[2]) == width and int(p[3]) == h for p, h in zip(parts, (top, middle, bottom))):
+            return
+        run("select-layout", "-t", win, "even-vertical", ";",
+            "resize-pane", "-t", logs, "-y", str(bottom), ";",
+            "resize-pane", "-t", shell, "-y", str(top), check=False)
 
 
 def attach_args(name):
@@ -150,6 +166,22 @@ def size_client(pid, active):
             )
         return True
     return False
+
+
+def pane_states():
+    """Read selection and zoom for every phone in one tmux request."""
+    result = run(
+        "list-windows", "-a", "-f", "#{==:#{window_index},0}",
+        "-F", "#{session_name} #{@android_pane} #{window_zoomed_flag}",
+        check=False,
+    )
+    states = {}
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) == 3:
+            name, role, zoomed = fields
+            states[name] = (role, zoomed == "1")
+    return states
 
 
 def zoom(name, role):

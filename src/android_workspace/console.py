@@ -1,4 +1,4 @@
-"""A VTE SSH terminal next to each phone mirror. No host-shell fallback."""
+"""A VTE SSH terminal for each phone mirror. No host-shell fallback."""
 
 import os
 import signal
@@ -17,19 +17,23 @@ from mux import attach_args, balance, size_client, zoom
 
 STYLE = b"""
 window.android, .android .panel { background-color:#10151e; color:#e6edf5; }
-.android .head { background-color:#1b2330; border-bottom:1px solid #344150; padding:12px 15px; }
-.android .foot { background-color:#1b2330; border-top:1px solid #313d4a; padding:9px 15px; }
+.android .head { background-color:#1b2330; color:#adbdce; border-bottom:1px solid #344150; padding:0 5px; }
+.android .head separator { background:#405067; min-width:1px; margin:4px 2px; }
 .android .title { font-size:16px; font-weight:700; color:#f1f6fc; }
 .android .identity { font-size:26px; }
 .android .minor { color:#adbdce; font-size:13px; }
-.android .live { color:#68dcac; font-size:13px; font-weight:bold; }
 .android .wait { color:#f4c27b; font-size:13px; }
 .android .badge { color:#9dc4f7; font-family:monospace; font-size:13px; }
-.android button { border-radius:6px; padding:5px 10px; color:#e5edf7; border:1px solid #42516a;
-                  background-image:none; background-color:#253247; box-shadow:none; text-shadow:none; }
+.android button { border:0; border-radius:3px; padding:0 4px; min-height:22px; min-width:0;
+                  color:#cedbec; background:none; box-shadow:none; text-shadow:none; }
 .android button:hover { background-color:#354760; }
 .android button:active { background-color:#152031; }
-.android button:disabled { color:#8290a4; }
+.android button.selected { color:#eef6ff; background-color:#354e70;
+                           box-shadow:inset 0 -2px #83bdff; }
+.android button:checked { color:#0b2924; background-color:#68dcac; box-shadow:none; }
+.android button:checked:hover { background-color:#91ecc6; }
+.android .head .live { color:#68dcac; }
+.android .head .wait { color:#f4c27b; }
 .android .welcome { padding:32px; }
 """
 
@@ -67,12 +71,32 @@ def fixed(text, kind="minor"):
     return styled(Gtk.Label(label=text, xalign=0), kind)
 
 
-def button(text, action, hint):
-    b = Gtk.Button(label=text)
-    b.set_tooltip_text(hint)
-    b.connect("clicked", lambda *a: action())
+def glyph(name):
+    icon = Gtk.Image.new_from_icon_name(name + "-symbolic", Gtk.IconSize.MENU)
+    icon.set_pixel_size(16)
+    return icon
+
+
+def describe(widget, hint):
+    widget.set_tooltip_text(hint)
+    widget.get_accessible().set_name(hint.splitlines()[0])
+
+
+def button(name, action, hint, *, toggle=False):
+    b = Gtk.ToggleButton() if toggle else Gtk.Button()
+    b.set_image(glyph(name))
+    b.set_always_show_image(True)
+    describe(b, hint)
+    b.action_id = b.connect("clicked", lambda *a: action())
     b.set_can_focus(False)
     return b
+
+
+def indicator(widget, live, hint):
+    ctx = widget.get_style_context()
+    ctx.remove_class("wait" if live else "live")
+    ctx.add_class("live" if live else "wait")
+    describe(widget, hint)
 
 
 def color(value):
@@ -110,6 +134,7 @@ class Window:
             self.win.realize()
             Gdk.Display.get_default().sync()
             self.xid = GdkX11.X11Window.get_xid(self.win.get_window())
+            self.desktop.hide_app_icon(self.xid)
             self.desktop.place(self.xid, index, pre=True)
             self.desktop.x.sync()
             # Xfwm can replace a pre-map workspace property while it adds the
@@ -196,40 +221,13 @@ class Console(Window):
         self.active = False
         self.last = None
         self.ready = False
-        self.dismissed = False
+        self.selection = None
         panel = styled(column(), "panel")
         self.win.add(panel)
-        top = styled(row(12), "head")
-        panel.pack_start(top, False, False, 0)
-        self.symbol = fixed(icon, "identity")
-        top.pack_start(self.symbol, False, False, 0)
-        self.info = column(1)
-        self.name = label(phone.model, "title")
-        self.detail = label(f"{mirror.profile.version}   ·   {phone.link_label}   ·   {self.session}")
-        self.detail.set_tooltip_text(f"Persistent session   android-tmux {self.session}")
-        self.info.pack_start(self.name, False, False, 0)
-        self.info.pack_start(self.detail, False, False, 0)
-        top.pack_start(self.info, True, True, 0)
-        self.pane_buttons = row(5)
-        for role, caption in [("shell", "Shell"), ("stats", "System"), ("logs", "Logcat")]:
-            b = button(
-                caption,
-                lambda r=role: self.zoom(r),
-                "Expand this tmux pane. Select it again to restore the split.",
-            )
-            self.pane_buttons.pack_start(b, False, False, 0)
-        top.pack_start(self.pane_buttons, False, False, 0)
-        self.ssh_state = fixed("Attaching", "wait")
-        top.pack_start(self.ssh_state, False, False, 0)
-        self.connect_btn = button("Attach", self.again, "Reattach the persistent tmux session")
-        top.pack_start(self.connect_btn, False, False, 0)
-        self.action = button(
-            "Show here", self.toggle, "Show this phone on this desktop, or pause a live mirror"
-        )
-        top.pack_start(self.action, False, False, 0)
+        panel.pack_start(self.header(), False, False, 0)
         self.term = Vte.Terminal()
         self.term.set_scrollback_lines(8000)
-        self.term.set_font(Pango.FontDescription("DejaVu Sans Mono 12"))
+        self.font_size = None
         self.term.set_color_foreground(color("#e4ecf4"))
         self.term.set_color_background(color("#10151e"))
         self.term.set_color_cursor(color("#82dbc0"))
@@ -241,33 +239,82 @@ class Console(Window):
         self.term.set_size(28, 5)
         self.term.connect("child-exited", self.exited)
         self.term.connect("key-press-event", self.keypress)
-        mid = row(3)
-        self.term.set_margin_top(13)
-        self.term.set_margin_bottom(12)
-        self.term.set_margin_start(16)
-        self.term.set_margin_end(5)
+        mid = row(1)
+        self.term.set_margin_top(3)
+        self.term.set_margin_bottom(3)
+        self.term.set_margin_start(7)
+        self.term.set_margin_end(3)
         mid.pack_start(self.term, True, True, 0)
         mid.pack_end(
             Gtk.Scrollbar.new(Gtk.Orientation.VERTICAL, self.term.get_vadjustment()), False, False, 0
         )
         panel.pack_start(mid, True, True, 0)
-        foot = styled(row(14), "foot")
-        panel.pack_start(foot, False, False, 0)
-        self.status = fixed("Connecting", "live")
-        foot.pack_start(self.status, False, False, 0)
-        self.hint = label("")
-        foot.pack_start(self.hint, True, True, 0)
-        self.input_btn = button(
-            "Input", self.input_mode, "Switch between Android touch and a virtual keyboard and mouse"
-        )
-        foot.pack_start(self.input_btn, False, False, 0)
-        self.retry_btn = button(
-            "Restart screen", self.restart, "Restart only this screen. SSH stays connected."
-        )
-        foot.pack_start(self.retry_btn, False, False, 0)
         self.win.set_focus(self.term)
         self.term.connect("realize", lambda *a: self.term.grab_focus())
-        self.wide = None
+
+    def header(self):
+        # XFWM already shows the model. Keep identification, status and
+        # controls on one icon row, with full names available on hover.
+        top = styled(row(5), "head")
+        self.link = glyph("drive-harddisk-usb")
+        self.status = glyph("video-display")
+        for widget in (self.link, self.status, Gtk.Separator.new(Gtk.Orientation.VERTICAL)):
+            top.pack_start(widget, False, False, 0)
+
+        panes = row(1)
+        self.selectors = {}
+        for role, icon, title in [
+            ("shell", "utilities-terminal", "Shell"),
+            ("stats", "utilities-system-monitor", "System"),
+            ("logs", "view-list", "Logcat"),
+        ]:
+            b = button(icon, lambda r=role: self.select_pane(r), title, toggle=True)
+            self.selectors[role] = (b, title)
+            panes.pack_start(b, False, False, 0)
+        top.pack_start(panes, False, False, 0)
+
+        controls = row(1)
+        self.input_btn = button("input-keyboard", self.input_mode, "Switch keyboard mode")
+        self.retry_btn = button("view-refresh", self.restart, "Restart screen · Keep SSH connected")
+        self.action = button("media-playback-start", self.toggle, "Show here")
+        for widget in (self.input_btn, self.retry_btn, self.action):
+            controls.pack_start(widget, False, False, 0)
+        top.pack_end(controls, False, False, 0)
+        return top
+
+    def select_pane(self, role):
+        if self.ready:
+            zoom(self.session, role)
+        elif self.hold and role == "shell":
+            self.again()
+        # Read the result immediately, including a failed or ignored command.
+        self.layout_key = None
+        self.selection = None
+        self.app.sync_panes()
+        self.term.grab_focus()
+
+    def show_selection(self, role, expanded):
+        if not self.ready:
+            role, expanded = None, False
+        if self.selection == (role, expanded):
+            return
+        if self.selection and self.selection[1] and not expanded:
+            # Apply a deferred resize after unzooming from the keyboard.
+            self.layout_key = None
+        self.selection = role, expanded
+        for name, (selector, title) in self.selectors.items():
+            selected = name == role
+            ctx = selector.get_style_context()
+            if selected:
+                ctx.add_class("selected")
+            else:
+                ctx.remove_class("selected")
+            # set_active also emits clicked. Never send a second zoom command.
+            with selector.handler_block(selector.action_id):
+                selector.set_active(selected and expanded)
+            if self.ready:
+                action = "Restore split" if selected and expanded else "Expand pane"
+                describe(selector, f"{title} · {action}")
 
     def change_link(self, phone, mirror):
         # Keep the VTE child and tmux client across a USB/Wi-Fi handoff.
@@ -288,19 +335,18 @@ class Console(Window):
             if key == Gdk.KEY_v:
                 term.paste_clipboard()
                 return True
-            if key in (Gdk.KEY_minus, Gdk.KEY_equal, Gdk.KEY_plus, Gdk.KEY_0):
+            # Shift produces '_' and ')' on common layouts.
+            smaller = (Gdk.KEY_minus, Gdk.KEY_underscore)
+            reset = (Gdk.KEY_0, Gdk.KEY_parenright)
+            if key in (*smaller, *reset, Gdk.KEY_equal, Gdk.KEY_plus):
                 scale = term.get_font_scale()
                 term.set_font_scale(
                     1
-                    if key == Gdk.KEY_0
-                    else max(0.65, min(2, scale + (-0.1 if key == Gdk.KEY_minus else 0.1)))
+                    if key in reset
+                    else max(0.65, min(2, scale + (-0.1 if key in smaller else 0.1)))
                 )
                 return True
         return False
-
-    def zoom(self, role):
-        zoom(self.session, role)
-        self.term.grab_focus()
 
     def toggle(self):
         if not self.active:
@@ -387,7 +433,17 @@ class Console(Window):
             if size_client(self.child, active):
                 self.ready = True
                 self.sized = active
-        layout_key = (self.child, active, box, self.sized)
+        # Set the base size separately from the user's Ctrl+Shift zoom. A
+        # rotation or desktop handoff should never overwrite manual zoom.
+        size = 10 if box[2] >= 790 else 9
+        if box[2] < 530 or box[3] < 450:
+            size = 8.5
+        if size != self.font_size:
+            self.term.set_font(Pango.FontDescription(f"DejaVu Sans Mono {size}"))
+            self.font_size = size
+        layout_key = (
+            self.child, active, self.sized, self.term.get_column_count(), self.term.get_row_count()
+        )
         if self.layout_key != layout_key:
             self.layout_key = layout_key
             self.balance_at = now + 0.95
@@ -403,46 +459,37 @@ class Console(Window):
             if now < self.next_ssh
             else "Attaching"
         )
-        wide = box[2] >= 790
-        key = active, m.status, m.pause, m.hid, text, wide, self.hold, box[2]
+        key = active, m.status, m.pause, m.hid, text
         if key == self.last:
             return
         self.last = key
-        self.detail.set_text(
-            f"{m.profile.version}   ·   {self.phone.link_label}"
-            + (f"   ·   {self.session}" if box[2] >= 585 else "")
-        )
-        self.pane_buttons.set_visible(wide and self.ready)
-        self.ssh_state.set_text("●  " + text if wide else "●  tmux")
-        self.ssh_state.set_tooltip_text(text)
-        ctx = self.ssh_state.get_style_context()
-        ctx.remove_class("wait" if self.ready else "live")
-        ctx.add_class("live" if self.ready else "wait")
-        self.connect_btn.set_visible(self.hold)
-        self.ssh_state.set_visible(not self.hold)
-        self.action.set_label(
-            "Show here" if not active else "Resume" if m.pause else "Pause screen" if wide else "Pause"
-        )
-        self.status.set_text("Screen  ·  " + m.status if wide else m.status)
-        self.status.get_style_context().remove_class("wait" if m.status == "Live" else "live")
-        self.status.get_style_context().add_class("live" if m.status == "Live" else "wait")
-        hint = (
-            ("Left Alt releases the mouse" if m.hid else "Click and drag to touch")
-            if active
-            else "Select Show here to move the mirrors to this desktop"
-        )
-        if box[2] > 950:
-            hint += "     ·     Ctrl+B then Z zooms a pane     ·     Ctrl+Shift+C / V copy and paste"
-        elif box[2] > 585:
-            hint += "    ·    Ctrl+B then Z to zoom"
-        self.hint.set_text(hint)
-        self.hint.set_tooltip_text(hint)
-        self.input_btn.set_visible(active and m.profile.has_hid and not m.pause)
-        self.input_btn.set_label("Use touch" if m.hid else "Use HID")
-        self.retry_btn.set_visible(wide and active and not m.pause)
-        if self.wide != wide:
-            self.term.set_font_scale(1 if wide else 0.88)
-            self.wide = wide
+        link = "network-wireless" if self.phone.wireless_target else "drive-harddisk-usb"
+        self.link.set_from_icon_name(link + "-symbolic", Gtk.IconSize.MENU)
+        link_info = f"{self.phone.link_label} · {m.profile.version}\n{self.phone.model}"
+        indicator(self.link, self.ready, f"{link_info}\nSSH · {text}\nandroid-tmux {self.session}")
+        live = m.status == "Live"
+        hint = "\nClick and drag to touch" if live else ""
+        indicator(self.status, live, "Screen · " + m.status + hint)
+
+        for name, (selector, _) in self.selectors.items():
+            selector.set_visible(name == "shell" or self.ready)
+        if not self.ready:
+            self.show_selection(None, False)
+            hint = "Attach · Reopen the saved tmux session" if self.hold else text
+            describe(self.selectors["shell"][0], hint)
+
+        playing = active and not m.pause
+        action = "media-playback-pause" if playing else "media-playback-start"
+        self.action.get_image().set_from_icon_name(action + "-symbolic", Gtk.IconSize.MENU)
+        describe(self.action, "Show here" if not active else "Resume screen" if m.pause else "Pause screen")
+        self.input_btn.set_visible(playing and m.profile.has_hid)
+        describe(self.input_btn, "Use Android keyboard input" if m.hid else "Use a virtual HID keyboard")
+        keyboard = self.input_btn.get_style_context()
+        if m.hid:
+            keyboard.add_class("live")
+        else:
+            keyboard.remove_class("live")
+        self.retry_btn.set_visible(playing)
 
     def close(self):
         self.closed = True

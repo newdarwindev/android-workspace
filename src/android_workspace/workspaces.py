@@ -12,6 +12,13 @@ ICON = "📱"
 DISCONNECTED = "📴"
 SPARE = "➕ Spare"
 
+# Motif window hints. XFWM needs an explicit decoration mask to omit just
+# the application menu icon while retaining the frame and caption buttons.
+MWM_HINTS_DECORATIONS = 2
+MWM_DECOR_ALL = 1
+MWM_DECOR_MENU = 16
+PHONE_DECORATIONS = 2 | 4 | 8 | 32 | 64  # border, resize, title, minimize, maximize
+
 
 def runtime():
     base = Path("/run/user") / str(os.getuid()) / "android-workspace"
@@ -125,6 +132,22 @@ class Desktop:
         else:
             self.event(w, "_NET_WM_DESKTOP", [desktop, 2, 0, 0, 0])
 
+    def hide_app_icon(self, xid):
+        """Leave the phone emoji as the only icon in this XFWM title bar."""
+        win = self.win(xid)
+        key = "_MOTIF_WM_HINTS"
+        hints = list(self.prop(key, win)) or [0] * 5
+        if len(hints) < 5:
+            return
+        # Keep any client-specified restrictions. With ALL, other bits
+        # describe exclusions, so expand the mask before removing MENU.
+        decor = hints[2] if hints[0] & MWM_HINTS_DECORATIONS else MWM_DECOR_ALL
+        hints[0] |= MWM_HINTS_DECORATIONS
+        hints[2] = PHONE_DECORATIONS & ~decor if decor & MWM_DECOR_ALL else decor & ~MWM_DECOR_MENU
+        atom = self.atom(key)
+        win.change_property(atom, atom, 32, hints)
+        self.x.flush()
+
     def go(self, index):
         self.event(self.root, "_NET_CURRENT_DESKTOP", [index, X.CurrentTime, 0, 0, 0])
 
@@ -166,8 +189,10 @@ class Desktop:
         left, top, ow, oh = box
         ext = self.prop("_NET_FRAME_EXTENTS", win)
         l, r, t, b = ext if len(ext) == 4 else (5, 5, 31, 5)
-        width = max(100, ow - l - r)
-        height = max(100, oh - t - b)
+        # A short landscape video can legitimately be under 100 px high.
+        # Clamping it here causes the mirror to request a correction forever.
+        width = max(1, ow - l - r)
+        height = max(1, oh - t - b)
         # StaticGravity refers to the client origin regardless of its frame.
         flags = 10 | (15 << 8) | (2 << 12)
         self.event(win, "_NET_MOVERESIZE_WINDOW", [flags, left + l, top + t, width, height])

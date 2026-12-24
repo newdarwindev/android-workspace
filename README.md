@@ -4,19 +4,18 @@ An XFCE workspace for monitoring and controlling multiple Android phones over au
 
 ## Repository status
 
-This repository scaffolds the original XFCE installation. Device integration and XFCE workspace modules are included under `src/android_workspace/`. Installation and test automation are planned.
+The XFCE workspace and device integration live under `src/android_workspace/`. Phone mirrors and terminals tile edge to edge, and the terminal panes adapt to the space available. See [Workspace controls](docs/WORKSPACE.md) and [Local tests](tests/README.md).
 
 ### Planned synthetic test work
 
-- Add synthetic Android device fixtures and fake screen processes that never connect to physical phones.
-- Exercise add/remove, USB to wireless handoff, persistent terminals, workspace changes, and portrait/landscape rotations under Xvfb.
+- Exercise device add/remove, USB to wireless handoff and workspace changes with fake screen processes under XFCE.
 - Capture XFCE test windows as screenshots, upload screenshots and logs as GitHub Actions artifacts, and publish the latest run link in this README.
 
-These tests and the publishing workflow are not implemented yet.
+The end-to-end device lifecycle suite and publishing workflow are still planned.
 
 ## Layout
 
 - `src/android_workspace/` contains workspace and device modules.
 - `src/usbssh/` contains the Android SSH helper and build inputs.
 - `docs/` contains operator notes.
-- `tests/` contains the current synthetic test scaffolding.
+- `tests/` covers window placement, viewer settings and tmux pane resizing.

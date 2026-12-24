@@ -127,10 +127,13 @@ class Mirror:
                 self.suspended = geometry is None
                 if geometry:
                     self.last_geometry, width, height = geometry
-                    if width > height * 1.1:
-                        self.landscape = True
-                    elif height > width * 1.1:
-                        self.landscape = False
+                    # An edge-to-edge tile can have letterboxing. Only a
+                    # resize from scrcpy can tell us the phone rotated.
+                    if self.placed is None or self.last_geometry[2:] != self.placed[1][2:]:
+                        if width > height * 1.1:
+                            self.landscape = True
+                        elif height > width * 1.1:
+                            self.landscape = False
             except error.XError:
                 self.window = None
                 self.last_geometry = None
@@ -138,12 +141,7 @@ class Mirror:
         return 1 / base if self.landscape else base
 
     def title(self):
-        return (
-            self.icon
-            + "  "
-            + self.phone.model
-            + ("   ·   Left Alt releases the mouse" if self.hid else "   ·   " + self.phone.via)
-        )
+        return f"{self.icon}  {self.phone.model}   ·   {self.phone.via}"
 
     def start(self, box):
         try:
@@ -171,6 +169,9 @@ class Mirror:
             "--video-bit-rate=" + ("1100K" if wireless else "2400K"),
             "--max-size=" + str(size),
             "--max-fps=24",
+            # Relative UHID mice grab the desktop pointer. Use absolute
+            # input even when the phone needs a physical keyboard.
+            "--mouse=sdk",
             "--no-window-aspect-ratio-lock",
             "--window-title=" + self.title(),
             "--window-x=" + str(x + 5),
@@ -180,7 +181,7 @@ class Mirror:
         if wireless:
             args += ["--force-adb-forward"]
         if self.hid:
-            args += ["--keyboard=uhid", "--mouse=uhid"]
+            args += ["--keyboard=uhid"]
         env = adb_env()
         env.update(SDL_VIDEO_DRIVER="x11")
         if self.phone.wireless_target:
@@ -275,6 +276,8 @@ class Mirror:
         if self.suspended:
             return
         try:
+            if self.placed is None:
+                self.desktop.hide_app_icon(self.window)
             if self.placed != (idx, box) or check:
                 if self.desktop.desktop_of(self.window) != idx:
                     self.desktop.place(self.window, idx)

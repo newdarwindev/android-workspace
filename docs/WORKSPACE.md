@@ -13,21 +13,50 @@ The model names are examples. The icons below are fictional.
 
 ## Use either desktop
 
-Open workspace 3 on either desktop or press **Show here** to move the mirrors there. Only one desktop streams at a time. The other gives the full workspace to the terminals. When both desktops leave workspace 3, the app stops all its screen streams. Reopen workspace 3 to restart them. The SSH, system and log panes stay connected in the meantime.
+Open workspace 3 on either desktop or press the **play** icon in a terminal to move the mirrors there. Only one desktop streams at a time. The other gives the full workspace to the terminals. When both desktops leave workspace 3, the app stops all its screen streams. Reopen workspace 3 to restart them. The SSH, system and log panes stay connected in the meantime.
 
-Portrait screens sit beside their terminals. In narrow columns, landscape screens move above their terminals. Rotating the phone recomputes the fit from its display ratio and the available workspace. Maximizing a mirror or using fullscreen temporarily suspends placement for that window. Restore the window to return to the tiled layout.
+The windows tile edge to edge below the XFCE panel. On a 1920-pixel-wide display, four landscape phones form four columns, each with its mirror above its terminal. Portrait mirrors usually sit beside the terminal. A rotated phone can stay above its terminal in a narrow column. Video keeps its aspect ratio inside the frame. Pausing a mirror gives its space to its terminal until you resume it. Maximizing a mirror or using fullscreen suspends placement for that window until you restore it.
 
 The mirrors use color H.264 at up to 24 frames per second. The long edge is capped at 1024 pixels on USB and 960 pixels on Wi-Fi. The target bit rates are 2.4 and 1.1 Mbit/s respectively. Audio and automatic clipboard copying are off.
 
-Each phone has three vertically stacked panes.
+## Terminal controls
+
+Match each mirror to its terminal by the emoji in the title. Hover over the icons in the single row above the terminal for their names and status.
+
+| Icon | Use |
+| --- | --- |
+| USB or Wi-Fi | Check the connection, Android version, model and tmux session. Green means tmux is attached. |
+| Monitor | Check the mirror status. Green means live. |
+| Terminal | Expand or restore the shell. Click here to reattach after detaching. |
+| Pulse or list | Expand or restore System or Logcat. |
+| Keyboard | Switch between Android key events and a virtual HID keyboard where available. Green means HID keyboard mode. |
+| Circular arrow | Restart just this mirror. |
+| Pause or play | Pause, resume or show the mirrors on this desktop. |
+
+A **blue underline** marks the selected pane in split view. A **solid mint background** marks an expanded pane. Click that icon again to restore the split, or click another pane icon to expand it instead. The icons also follow selection and zoom changes made in tmux.
+
+All mirrors use absolute mouse input. Move directly from one phone to another without a release key. Click and drag on the mirror to send touch input. Changing keyboard mode leaves the mouse free.
+
+Narrow terminals stack the three panes. Wide, short terminals give the shell the full height on the left and put System above Logcat on the right.
 
 1. **SSH** runs an interactive Android shell. Click this pane before typing. Exiting it starts a fresh shell.
 2. **System** refreshes CPU, RAM, swap, load, network and uptime roughly every 2.5 seconds. Storage capacity, battery and temperature refresh about every 10 seconds. Larger panes show per-core and clock readings, disk activity, system versions and trends where available.
 3. **Logcat** follows Android’s system and crash buffers, starting with up to 30 recent records at info level or above. The viewer does not clear Android’s logs.
 
-Click a pane, press **Ctrl+B**, then **z** to expand it. Repeat to restore the split. Wide terminals also have **Shell**, **System** and **Logcat** buttons. **Ctrl+B**, then **d** detaches that view. Use **Attach** or `android-tmux` to return. **Ctrl+Shift+C** and **Ctrl+Shift+V** copy and paste.
+Click a pane, press **Ctrl+B**, then **z** to expand it. Repeat to restore the split. **Ctrl+B**, then **d** detaches that view. Use the terminal icon or `android-tmux` to return. **Ctrl+Shift+C** and **Ctrl+Shift+V** copy and paste.
 
-On phones with virtual mouse support, **Left Alt** releases the virtual mouse. Where supported, **Input** changes between touch and virtual mouse/keyboard control. **Restart screen** restarts just the mirror.
+Terminals use 8.5, 9 or 10 pt DejaVu Sans Mono according to the space available. Hold **Ctrl+Shift** and press **−** or **+** to change the size in one terminal. **Ctrl+Shift+0** resets it. Zoom survives layout changes in the same window.
+
+## XFCE hover focus
+
+Focus and raise on hover are desktop-wide XFWM preferences. To enable them immediately on a desktop, run these commands once in that XFCE session. The phone launcher respects later changes to your preferences.
+
+```sh
+xfconf-query -c xfwm4 -p /general/click_to_focus -s false
+xfconf-query -c xfwm4 -p /general/raise_on_focus -s true
+xfconf-query -c xfwm4 -p /general/focus_delay -s 0
+xfconf-query -c xfwm4 -p /general/raise_delay -s 0
+```
 
 ## USB and wireless debugging
 
