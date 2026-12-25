@@ -8,6 +8,8 @@ param(
     [string]$ReportPath,
 
     [switch]$InstallPerUser,
+    [switch]$ExportScreenshots,
+    [string]$ScreenshotExportDirectory,
 
     [ValidateRange(10, 900)]
     [int]$TimeoutSeconds = 180
@@ -24,6 +26,8 @@ $script:Report = [ordered]@{
     architecture = 'x86_64'
     build_metadata_sha256 = $null
     packages = [ordered]@{
+        windows_installer_filename = $null
+        windows_portable_filename = $null
         windows_installer_sha256 = $null
         windows_portable_sha256 = $null
     }
@@ -33,11 +37,16 @@ $script:Report = [ordered]@{
         self_test = 'not_run'
         synthetic_capture_1366x768 = 'not_run'
         synthetic_capture_1920x1080 = 'not_run'
+        synthetic_capture_1920x1080_125 = 'not_requested'
+        synthetic_capture_1920x1080_150 = 'not_requested'
+        screenshot_export = 'not_requested'
         per_user_install = 'not_requested'
     }
     screenshots = [ordered]@{
-        '1366x768' = @()
-        '1920x1080' = @()
+        '1366x768' = $null
+        '1920x1080' = $null
+        '1920x1080-125' = $null
+        '1920x1080-150' = $null
     }
     live_device_test = 'not_run'
     network_test = 'not_run'
@@ -409,8 +418,74 @@ function Test-Png {
     }
 }
 
+function Invoke-SyntheticCapture {
+    param(
+        [string]$Executable,
+        [string]$WorkingDirectory,
+        [string]$SandboxDirectory,
+        [string]$Size,
+        [int]$Scale = 100,
+        [string]$Folder
+    )
+    $parts = $Size.Split('x')
+    $width = [int]$parts[0]
+    $height = [int]$parts[1]
+    $expected = @('grid.png', 'mixed.png', 'zoom.png', 'paused.png', 'panes.png', 'idle.png', 'wireless.png', 'single.png')
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+        $out = Join-Path $SandboxDirectory ('capture-' + $Folder + '-attempt-' + $attempt)
+        try {
+            [void][System.IO.Directory]::CreateDirectory($out)
+            $arguments = @('--capture-synthetic', $out, '--size', $Size)
+            if ($Scale -ne 100) {
+                $arguments += @('--scale', [string]$Scale)
+            }
+            if ((Invoke-ProcessCheck $Executable $arguments $WorkingDirectory $SandboxDirectory) -ne 0) {
+                continue
+            }
+            $children = @(Get-ChildItem -LiteralPath $out -Force)
+            if ($children.Count -ne $expected.Count -or ($children | Where-Object { $_.PSIsContainer }).Count -gt 0) { continue }
+            $actual = @($children | ForEach-Object { $_.Name })
+            $internalFiles = @()
+            $reportFiles = @()
+            $valid = $true
+            foreach ($name in $expected) {
+                if ($name -cnotin $actual) { $valid = $false; break }
+                $path = Join-Path $out $name
+                try {
+                    Test-Png $path $width $height
+                    $item = Get-Item -LiteralPath $path -Force
+                    $digest = Get-Sha256 $path
+                }
+                catch {
+                    $valid = $false
+                    break
+                }
+                $relativeName = $Folder + '/' + $name
+                $internalFiles += [ordered]@{
+                    source = $path
+                    filename = $relativeName
+                    sha256 = $digest
+                    size_bytes = [long]$item.Length
+                }
+                $reportFiles += [ordered]@{
+                    filename = $relativeName
+                    sha256 = $digest
+                    size_bytes = [long]$item.Length
+                }
+            }
+            if (-not $valid) { continue }
+            return [ordered]@{ attempts = $attempt; internal_files = $internalFiles; report_files = $reportFiles }
+        }
+        catch {
+            # The second attempt always uses a new, empty output directory.
+        }
+    }
+    $script:FailureCode = 'synthetic_capture_failed'
+    throw 'verification failed'
+}
+
 function Invoke-AppSuite {
-    param([string]$Executable, [string]$WorkingDirectory, [string]$SandboxDirectory)
+    param([string]$Executable, [string]$WorkingDirectory, [string]$SandboxDirectory, [switch]$IncludeScaled)
     if ((Invoke-ProcessCheck $Executable @('--version') $WorkingDirectory $SandboxDirectory) -ne 0) {
         Stop-Verification 'version_check_failed'
     }
@@ -419,27 +494,67 @@ function Invoke-AppSuite {
     }
     $script:Report.checks.version = 'passed'
     $script:Report.checks.self_test = 'passed'
-    foreach ($size in @('1366x768', '1920x1080')) {
-        $parts = $size.Split('x')
-        $width = [int]$parts[0]
-        $height = [int]$parts[1]
-        $out = Join-Path $SandboxDirectory ('screenshots-' + $size)
-        [void][System.IO.Directory]::CreateDirectory($out)
-        if ((Invoke-ProcessCheck $Executable @('--capture-synthetic', $out, '--size', $size) $WorkingDirectory $SandboxDirectory) -ne 0) {
-            Stop-Verification ('synthetic_capture_' + $size.Replace('x', '_') + '_failed')
-        }
-        $expected = @('grid.png', 'mixed.png', 'zoom.png', 'paused.png', 'panes.png', 'idle.png', 'wireless.png', 'single.png')
-        $actual = @(Get-ChildItem -LiteralPath $out -File -Force | ForEach-Object { $_.Name })
-        if ($actual.Count -ne $expected.Count) {
-            Stop-Verification ('synthetic_capture_' + $size.Replace('x', '_') + '_inventory')
-        }
-        foreach ($name in $expected) {
-            if ($name -notin $actual) { Stop-Verification ('synthetic_capture_' + $size.Replace('x', '_') + '_missing') }
-            Test-Png (Join-Path $out $name) $width $height
-        }
-        $script:Report.screenshots[$size] = $expected
-        $script:Report.checks['synthetic_capture_' + $size.Replace('x', '_')] = 'passed'
+    $sets = @(
+        @{ size = '1366x768'; scale = 100; folder = '1366x768'; check = 'synthetic_capture_1366x768' },
+        @{ size = '1920x1080'; scale = 100; folder = '1920x1080'; check = 'synthetic_capture_1920x1080' }
+    )
+    if ($IncludeScaled) {
+        $sets += @(
+            @{ size = '1920x1080'; scale = 125; folder = '1920x1080-125'; check = 'synthetic_capture_1920x1080_125' },
+            @{ size = '1920x1080'; scale = 150; folder = '1920x1080-150'; check = 'synthetic_capture_1920x1080_150' }
+        )
     }
+    $script:CapturedSets = @()
+    foreach ($set in $sets) {
+        $capture = Invoke-SyntheticCapture $Executable $WorkingDirectory $SandboxDirectory $set.size $set.scale $set.folder
+        $script:Report.screenshots[$set.folder] = [ordered]@{
+            attempts = $capture.attempts
+            files = $capture.report_files
+        }
+        $script:Report.checks[$set.check] = 'passed'
+        $script:CapturedSets += [ordered]@{ folder = $set.folder; files = $capture.internal_files }
+    }
+}
+
+function Export-CapturedScreenshots {
+    param([string]$Destination)
+    if ([string]::IsNullOrWhiteSpace($Destination)) {
+        Stop-Verification 'screenshot_export_directory_missing'
+    }
+    $target = Resolve-ScreenshotExportTarget $Destination
+    [void][System.IO.Directory]::CreateDirectory($target)
+    foreach ($set in $script:CapturedSets) {
+        $folder = Join-Path $target $set.folder
+        [void][System.IO.Directory]::CreateDirectory($folder)
+        foreach ($file in $set.files) {
+            $name = [System.IO.Path]::GetFileName([string]$file.filename)
+            $destination = Join-Path $folder $name
+            if ([System.IO.File]::Exists($destination)) {
+                Stop-Verification 'screenshot_export_collision'
+            }
+            Copy-Item -LiteralPath $file.source -Destination $destination
+            if ((Get-Sha256 $destination) -ne $file.sha256) {
+                Stop-Verification 'screenshot_export_hash_mismatch'
+            }
+        }
+    }
+}
+
+function Resolve-ScreenshotExportTarget {
+    param([string]$Destination)
+    if ([string]::IsNullOrWhiteSpace($Destination) -or $Destination -match '(^|[\\/])\.\.([\\/]|$)') {
+        Stop-Verification 'screenshot_export_path_unsafe'
+    }
+    $target = Assert-LocalPath $Destination 'screenshot_export_path_unsafe'
+    $parent = [System.IO.Path]::GetDirectoryName($target)
+    $rootPrefix = $artifactRoot.TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+    if ($parent -ine $artifactRoot -or
+        -not $target.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase) -or
+        [System.IO.Directory]::Exists($target) -or [System.IO.File]::Exists($target)) {
+        Stop-Verification 'screenshot_export_path_unsafe'
+    }
+    Assert-NoReparseAncestors $parent 'screenshot_export_path_unsafe'
+    return $target
 }
 
 function Assert-NoExistingInstall {
@@ -504,6 +619,9 @@ $testRoot = $null
 $archive = $null
 $success = $false
 try {
+    if (-not [System.Environment]::Is64BitProcess) {
+        Stop-Verification 'powershell_x64_required'
+    }
     $artifactRoot = Assert-LocalPath $ArtifactDirectory 'artifact_directory_invalid'
     Assert-NoReparseAncestors $artifactRoot 'artifact_directory_invalid'
     $rootItem = Assert-NotReparsePoint $artifactRoot 'artifact_directory_invalid'
@@ -566,6 +684,18 @@ try {
     }
     $script:Report.packages.windows_installer_sha256 = $installerHash
     $script:Report.packages.windows_portable_sha256 = $portableHash
+    $script:Report.packages.windows_installer_filename = $installerName
+    $script:Report.packages.windows_portable_filename = $portableName
+
+    if ($ExportScreenshots -and [string]::IsNullOrWhiteSpace($ScreenshotExportDirectory)) {
+        $ScreenshotExportDirectory = Join-Path $artifactRoot ('synthetic-screenshots-' + $build.version + '-' + $script:Report.revision)
+    }
+    if (-not $ExportScreenshots -and -not [string]::IsNullOrWhiteSpace($ScreenshotExportDirectory)) {
+        Stop-Verification 'screenshot_export_requires_opt_in'
+    }
+    if ($ExportScreenshots) {
+        $ScreenshotExportDirectory = Resolve-ScreenshotExportTarget $ScreenshotExportDirectory
+    }
 
     $tempBase = [System.IO.Path]::GetTempPath()
     Assert-LocalPath $tempBase 'temporary_directory_invalid' | Out-Null
@@ -585,10 +715,14 @@ try {
     if (-not (Test-Path -LiteralPath $portableExe -PathType Leaf)) {
         Stop-Verification 'portable_executable_missing'
     }
-    Invoke-AppSuite $portableExe $unpacked $sandbox
+    Invoke-AppSuite $portableExe $unpacked $sandbox -IncludeScaled:$ExportScreenshots
     $script:Report.checks.portable_archive = 'passed'
     if ($InstallPerUser) {
         Invoke-PerUserInstallerCheck $installerPath $sandbox $testRoot
+    }
+    if ($ExportScreenshots) {
+        Export-CapturedScreenshots $ScreenshotExportDirectory
+        $script:Report.checks.screenshot_export = 'passed'
     }
     $success = $true
     $script:Report.status = 'passed'

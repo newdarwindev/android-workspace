@@ -33,7 +33,15 @@ The NSIS installer defaults to a current-user install under
 all-users install under `%ProgramFiles%`; Windows elevation is requested only
 after that option is selected. The installer creates a Start menu shortcut by
 default and leaves the desktop shortcut unchecked. Registry uninstall
-metadata is written in the matching per-user or machine hive.
+metadata is written in the matching 64-bit per-user or machine hive. Before
+writing, the installer checks that a destination already exists only when its
+registered install location belongs to Android Workspace. It records the
+payload paths it owns and refuses to overwrite any existing file that is not
+in that ownership list. Upgrades are accepted only at the registered location.
+Existing Start menu or desktop shortcuts are left untouched; a new shortcut is
+created only if its path is free. Uninstall removes only shortcuts recorded as
+installer-created and removes the Start menu directory only if it created that
+directory and it is empty.
 
 Installed settings and local pairing material belong under the current
 Windows user's `%LOCALAPPDATA%\AndroidWorkspace` directory. They are outside
@@ -86,7 +94,7 @@ installer and ZIP. A changed or re-signed file requires new evidence.
 
 ## Native verification harness
 
-Run `verify.ps1` on the Windows test machine from a local artifact directory.
+Run `verify.ps1` in 64-bit Windows PowerShell 5.1 on the Windows test machine from a local artifact directory.
 The default is a portable-only check; it does not install the app or contact a
 device or network service.
 
@@ -147,3 +155,33 @@ This option is still a real per-user installation test and changes the current
 user's Start menu and uninstall registry entries temporarily. Use it only in
 the intended Windows test account. If any stage fails, the temporary files are
 kept and the failure report says only which check failed.
+
+To export the synthetic screenshots in addition to recording their hashes,
+add `-ExportScreenshots`:
+
+```powershell
+powershell.exe -NoProfile -File packaging/windows/verify.ps1 `
+  -ArtifactDirectory C:\release\android-workspace `
+  -ExportScreenshots
+```
+
+The default export folder is a new direct child of the artifact directory
+named `synthetic-screenshots-<version>-<revision>`. You may supply a different
+new direct child with `-ScreenshotExportDirectory`; an existing folder, file,
+reparse point, network path or path outside the artifact directory is refused.
+The base folders are `1366x768` and `1920x1080`. The export also captures
+`1920x1080-125` with `--scale 125` and `1920x1080-150` with `--scale 150`; the
+base captures do not receive a scale argument. Each of the four folders must
+contain exactly `grid.png`, `mixed.png`, `zoom.png`, `paused.png`, `panes.png`,
+`idle.png`, `wireless.png`, and `single.png` at 1920 × 1080 or the folder's
+base dimensions.
+
+Each capture uses a new private output directory. If the process, file
+inventory, PNG signature, or dimensions fail, the harness retries once into a
+second clean directory. The report records the successful attempt number and
+each relative filename, byte length, and SHA-256. It also names and hashes
+both Windows binaries, the `build.json` metadata, and binds all results to its
+version and revision. Screenshot export and the report write only under the
+artifact directory; neither contains a personal path. Exported synthetic PNGs
+remain for review after a pass. Temporary unpack and app-data files are
+removed only after all requested checks and report creation succeed.

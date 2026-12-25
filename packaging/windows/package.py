@@ -51,8 +51,11 @@ def payload_files(payload):
         if not path.is_file():
             fail("payload contains a non-regular file: " + rel)
         parts = PurePosixPath(rel).parts
-        if any(part in ("", ".", "..") or ":" in part or "\\" in part for part in parts):
+        if any(part in ("", ".", "..") or part.endswith((".", " ")) or any(ord(char) < 32 for char in part) or
+               any(char in part for char in '<>:"/\\|?*$') for part in parts):
             fail("payload contains a Windows-unsafe path: " + rel)
+        if any(re.match(r"(?i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$", part) for part in parts):
+            fail("payload contains a reserved Windows device name: " + rel)
         if any(part.casefold() in BLOCKED_DIRS for part in parts[:-1]):
             fail("payload contains a local pairing or credential directory: " + rel)
         if parts[-1].casefold() in BLOCKED_NAMES:
@@ -114,13 +117,48 @@ def nsis_quote(value):
 
 
 def write_payload_include(path, files):
-    lines = ["!macro InstallPayload"]
+    lines = []
     dirs = {"."}
+    manifest = "|" + "|".join(rel.replace("/", "\\") for _, rel in files) + "|"
+    lines.append("!macro PreflightPayload")
+    parent_paths = sorted({PurePosixPath(rel).parent.as_posix() for _, rel in files if PurePosixPath(rel).parent.as_posix() != "."})
+    for index, parent in enumerate(parent_paths):
+        dest = parent.replace("/", "\\")
+        label = "payload_dir_safe_{}".format(index)
+        lines.extend([
+            'IfFileExists "$INSTDIR\\' + dest + '\\." 0 ' + label,
+            '  ${StrStr} $0 "$OldOwnedPayload" "|' + dest + '\\"',
+            '  ${If} $KnownInstall != 1',
+            '    MessageBox MB_ICONSTOP "An existing app directory is not registered as Android Workspace-owned. No files were changed."',
+            '    Abort',
+            '  ${EndIf}',
+            '  ${If} $0 == ""',
+            '    MessageBox MB_ICONSTOP "An existing app directory is not registered as Android Workspace-owned. No files were changed."',
+            '    Abort',
+            '  ${EndIf}',
+            label + ':',
+        ])
+    for index, (_, rel) in enumerate(files):
+        dest = rel.replace("/", "\\")
+        label = "payload_safe_{}".format(index)
+        lines.extend([
+            'IfFileExists "$INSTDIR\\' + dest + '" 0 ' + label,
+            '  ${StrStr} $0 "$OldOwnedPayload" "|' + dest + '|"',
+            '  ${If} $KnownInstall != 1',
+            '    MessageBox MB_ICONSTOP "An existing app file is not registered as Android Workspace-owned. No files were changed."',
+            '    Abort',
+            '  ${EndIf}',
+            '  ${If} $0 == ""',
+            '    MessageBox MB_ICONSTOP "An existing app file is not registered as Android Workspace-owned. No files were changed."',
+            '    Abort',
+            '  ${EndIf}',
+            label + ':',
+        ])
+    lines.extend(["!macroend", '!define NEW_PAYLOAD_MANIFEST ' + nsis_quote(manifest), "!macro InstallPayload"])
     for source, rel in files:
         parent = PurePosixPath(rel).parent.as_posix()
         if parent != ".":
             dirs.add(parent)
-        dest = rel.replace("/", "\\")
         lines.extend([
             'SetOutPath "$INSTDIR' + ("\\" + parent.replace("/", "\\") if parent != "." else "") + '"',
             "File " + nsis_quote("/oname=" + PurePosixPath(rel).name) + " " + nsis_quote(str(source)),

@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -74,6 +75,15 @@ class WindowsPackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "credential file"):
             package.payload_files(self.payload)
 
+    def test_payload_rejects_reserved_or_unsafe_windows_names(self):
+        for name, message in (("CON.txt", "reserved Windows device"), ("unsafe?.dll", "Windows-unsafe")):
+            with self.subTest(name=name):
+                path = self.payload / name
+                path.write_bytes(b"fixture")
+                with self.assertRaisesRegex(ValueError, message):
+                    package.payload_files(self.payload)
+                path.unlink()
+
     def test_payload_rejects_symlinks(self):
         link = self.payload / "linked.dll"
         link.symlink_to(self.payload / "runtime.dll")
@@ -100,15 +110,35 @@ class WindowsPackagingTests(unittest.TestCase):
         include = self.root / "payload-files.nsh"
         package.write_payload_include(include, files)
         content = include.read_text(encoding="utf-8")
+        self.assertIn("!macro PreflightPayload", content)
+        self.assertIn('IfFileExists "$INSTDIR\\runtime\\." 0 payload_dir_safe_0', content)
+        self.assertIn('${StrStr} $0 "$OldOwnedPayload" "|runtime\\"', content)
+        self.assertIn('${StrStr} $0 "$OldOwnedPayload" "|runtime\\helper.dll|"', content)
+        self.assertIn('!define NEW_PAYLOAD_MANIFEST "|AndroidWorkspace.exe|runtime\\helper.dll|runtime.dll|"', content)
         self.assertIn('File "/oname=AndroidWorkspace.exe"', content)
         self.assertIn('Delete "$INSTDIR\\runtime\\helper.dll"', content)
         self.assertIn('RMDir "$INSTDIR\\runtime"', content)
         self.assertNotIn('RMDir /r', content)
         self.assertNotIn("LOCALAPPDATA", content)
 
+    def test_payload_paths_with_spaces_are_quoted_for_nsis_and_zip(self):
+        spaced = self.root / "payload with spaces"
+        shutil.copytree(self.payload, spaced)
+        files = package.payload_files(spaced)[1]
+        include = self.root / "includes with spaces.nsh"
+        package.write_payload_include(include, files)
+        content = include.read_text(encoding="utf-8")
+        self.assertIn('"' + str(next(path for path, rel in files if rel == "AndroidWorkspace.exe")) + '"', content)
+        archive = self.root / "portable with spaces.zip"
+        package.write_zip(archive, files, package.metadata("1.0.0", files))
+        with zipfile.ZipFile(archive) as zip_file:
+            self.assertIn("AndroidWorkspace.exe", zip_file.namelist())
+            self.assertIn("runtime/helper.dll", zip_file.namelist())
+
     def test_installer_has_per_user_default_and_keeps_user_data_outside_uninstall(self):
         content = (ROOT / "packaging" / "windows" / "installer.nsi").read_text(encoding="utf-8")
         self.assertIn("RequestExecutionLevel user", content)
+        self.assertGreaterEqual(content.count("SetRegView 64"), 3)
         self.assertIn('StrCpy $INSTDIR "$LOCALAPPDATA\\Programs\\Android Workspace"', content)
         self.assertIn('"Anyone who uses this computer (administrator permission required)"', content)
         self.assertIn('ExecShell "runas" "$EXEPATH"', content)
@@ -116,12 +146,21 @@ class WindowsPackagingTests(unittest.TestCase):
         self.assertIn('CreateShortcut "$DESKTOP\\Android Workspace.lnk"', content)
         self.assertIn('DeleteRegKey HKLM', content)
         self.assertIn('DeleteRegKey HKCU', content)
+        self.assertIn("The selected install directory already exists and is not owned", content)
+        self.assertIn('ReadRegStr $OldOwnedPayload HKCU', content)
+        self.assertIn('ReadRegStr $OldOwnedPayload HKLM', content)
+        self.assertIn('"OwnedPayload" "${NEW_PAYLOAD_MANIFEST}"', content)
+        self.assertNotIn("InstallDirRegKey", content)
+        self.assertIn('IfFileExists "$INSTDIR\\." 0 preflight_install_fresh', content)
+        self.assertIn("StartMenuShortcutOwned", content)
+        self.assertIn("DesktopShortcutOwned", content)
+        self.assertIn('IfFileExists "$SMPROGRAMS\\Android Workspace\\Android Workspace.lnk" start_link_exists', content)
         self.assertNotIn("RMDir /r", content)
         self.assertNotIn('Delete "$LOCALAPPDATA', content)
         self.assertNotIn('RMDir "$LOCALAPPDATA', content)
 
     def test_build_emits_named_artifacts_and_compiles_nsis(self):
-        out = self.root / "dist"
+        out = self.root / "dist with spaces"
         args = type("Args", (), {"payload": self.payload, "version": "1.0.0", "output": out})()
 
         def fake_compile(command, check):

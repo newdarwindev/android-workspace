@@ -2,7 +2,6 @@ Unicode true
 Name "Android Workspace"
 OutFile "${OUTPUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\Android Workspace"
-InstallDirRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 SetCompressorDictSize 64
@@ -13,10 +12,12 @@ ShowUninstDetails show
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
 !include "nsDialogs.nsh"
+!include "StrFunc.nsh"
 !include "WinMessages.nsh"
 !include "x64.nsh"
-!include "${PAYLOAD_INCLUDE}"
 !insertmacro GetOptions
+${StrStr}
+!include "${PAYLOAD_INCLUDE}"
 
 !define MUI_ABORTWARNING
 !define MUI_ICON "${NSISDIR}\Contrib\Graphics\Icons\modern-install.ico"
@@ -29,6 +30,11 @@ ShowUninstDetails show
 Var AllUsers
 Var DesktopShortcut
 Var VerifyFresh
+Var StartMenuOwned
+Var StartMenuDirectoryOwned
+Var DesktopOwned
+Var KnownInstall
+Var OldOwnedPayload
 Var ScopeDialog
 Var CurrentRadio
 Var AllRadio
@@ -53,6 +59,7 @@ Page custom ScopePageCreate ScopePageLeave
 !insertmacro MUI_LANGUAGE "English"
 
 Function .onInit
+  SetRegView 64
   ${IfNot} ${RunningX64}
     MessageBox MB_ICONSTOP "Android Workspace requires 64-bit Windows."
     Abort
@@ -170,6 +177,75 @@ Function ScopePageLeave
   ${EndIf}
 FunctionEnd
 
+Function NormalizeShortcutOwnership
+  ${If} $StartMenuOwned != 1
+    StrCpy $StartMenuOwned 0
+  ${EndIf}
+  ${If} $StartMenuDirectoryOwned != 1
+    StrCpy $StartMenuDirectoryOwned 0
+  ${EndIf}
+  ${If} $DesktopOwned != 1
+    StrCpy $DesktopOwned 0
+  ${EndIf}
+FunctionEnd
+
+Function PreflightInstall
+  SetRegView 64
+  StrCpy $KnownInstall 0
+  StrCpy $OldOwnedPayload ""
+  StrCpy $StartMenuOwned 0
+  StrCpy $StartMenuDirectoryOwned 0
+  StrCpy $DesktopOwned 0
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "InstallLocation"
+  ${If} $0 != ""
+    ${If} $0 != $INSTDIR
+      MessageBox MB_ICONSTOP "An Android Workspace installation is registered at another location. No files were changed."
+      Abort
+    ${EndIf}
+    ReadRegDWORD $StartMenuOwned HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "StartMenuShortcutOwned"
+    ReadRegDWORD $StartMenuDirectoryOwned HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "StartMenuDirectoryOwned"
+    ReadRegDWORD $DesktopOwned HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "DesktopShortcutOwned"
+    StrCpy $KnownInstall 1
+    ReadRegStr $OldOwnedPayload HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "OwnedPayload"
+  ${EndIf}
+  ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "InstallLocation"
+  ${If} $0 != ""
+    ${If} $0 != $INSTDIR
+      MessageBox MB_ICONSTOP "An Android Workspace installation is registered at another location. No files were changed."
+      Abort
+    ${EndIf}
+    ReadRegDWORD $StartMenuOwned HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "StartMenuShortcutOwned"
+    ReadRegDWORD $StartMenuDirectoryOwned HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "StartMenuDirectoryOwned"
+    ReadRegDWORD $DesktopOwned HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "DesktopShortcutOwned"
+    StrCpy $KnownInstall 1
+    ReadRegStr $OldOwnedPayload HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "OwnedPayload"
+  ${EndIf}
+  Call NormalizeShortcutOwnership
+  IfFileExists "$INSTDIR\." 0 preflight_install_fresh
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "InstallLocation"
+  ${If} $0 != $INSTDIR
+    ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "InstallLocation"
+    ${If} $0 != $INSTDIR
+      MessageBox MB_ICONSTOP "The selected install directory already exists and is not owned by Android Workspace. No files were changed."
+      Abort
+    ${EndIf}
+  ${EndIf}
+preflight_install_fresh:
+  !insertmacro PreflightPayload
+  IfFileExists "$SMPROGRAMS\Android Workspace\Android Workspace.lnk" 0 preflight_start_link_missing
+  Goto preflight_start_dir
+preflight_start_link_missing:
+  IfFileExists "$SMPROGRAMS\Android Workspace\." 0 preflight_start_dir_missing
+  Goto preflight_start_dir
+preflight_start_dir_missing:
+  StrCpy $StartMenuDirectoryOwned 1
+preflight_start_dir:
+  ${If} $DesktopShortcut == ${BST_CHECKED}
+    IfFileExists "$DESKTOP\Android Workspace.lnk" 0 preflight_shortcuts_done
+  ${EndIf}
+preflight_shortcuts_done:
+FunctionEnd
+
 Section "Android Workspace" InstallSection
   SetRegView 64
   ${If} $AllUsers == 1
@@ -177,13 +253,20 @@ Section "Android Workspace" InstallSection
   ${Else}
     SetShellVarContext current
   ${EndIf}
+  Call PreflightInstall
   CreateDirectory "$INSTDIR"
   !insertmacro InstallPayload
   WriteUninstaller "$INSTDIR\uninstall.exe"
-  CreateDirectory "$SMPROGRAMS\Android Workspace"
-  CreateShortcut "$SMPROGRAMS\Android Workspace\Android Workspace.lnk" "$INSTDIR\AndroidWorkspace.exe"
+  IfFileExists "$SMPROGRAMS\Android Workspace\Android Workspace.lnk" start_link_exists
+    CreateDirectory "$SMPROGRAMS\Android Workspace"
+    CreateShortcut "$SMPROGRAMS\Android Workspace\Android Workspace.lnk" "$INSTDIR\AndroidWorkspace.exe"
+    StrCpy $StartMenuOwned 1
+  start_link_exists:
   ${If} $DesktopShortcut == ${BST_CHECKED}
-    CreateShortcut "$DESKTOP\Android Workspace.lnk" "$INSTDIR\AndroidWorkspace.exe"
+    IfFileExists "$DESKTOP\Android Workspace.lnk" desktop_link_exists
+      CreateShortcut "$DESKTOP\Android Workspace.lnk" "$INSTDIR\AndroidWorkspace.exe"
+      StrCpy $DesktopOwned 1
+    desktop_link_exists:
   ${EndIf}
   ${If} $AllUsers == 1
     WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "DisplayName" "Android Workspace"
@@ -192,6 +275,10 @@ Section "Android Workspace" InstallSection
     WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "UninstallString" '"$INSTDIR\uninstall.exe"'
     WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "NoModify" 1
     WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "NoRepair" 1
+    WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "StartMenuShortcutOwned" $StartMenuOwned
+    WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "StartMenuDirectoryOwned" $StartMenuDirectoryOwned
+    WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "DesktopShortcutOwned" $DesktopOwned
+    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "OwnedPayload" "${NEW_PAYLOAD_MANIFEST}"
   ${Else}
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "DisplayName" "Android Workspace"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "DisplayVersion" "${PRODUCT_VERSION}"
@@ -199,6 +286,10 @@ Section "Android Workspace" InstallSection
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "UninstallString" '"$INSTDIR\uninstall.exe"'
     WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "NoModify" 1
     WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "NoRepair" 1
+    WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "StartMenuShortcutOwned" $StartMenuOwned
+    WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "StartMenuDirectoryOwned" $StartMenuDirectoryOwned
+    WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "DesktopShortcutOwned" $DesktopOwned
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "OwnedPayload" "${NEW_PAYLOAD_MANIFEST}"
   ${EndIf}
 SectionEnd
 
@@ -208,6 +299,9 @@ Function un.onInit
   ${If} $0 == $INSTDIR
     SetShellVarContext all
     StrCpy $AllUsers 1
+    ReadRegDWORD $StartMenuOwned HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "StartMenuShortcutOwned"
+    ReadRegDWORD $StartMenuDirectoryOwned HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "StartMenuDirectoryOwned"
+    ReadRegDWORD $DesktopOwned HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "DesktopShortcutOwned"
     UserInfo::GetAccountType
     Pop $1
     ${If} $1 != "Admin"
@@ -221,6 +315,18 @@ Function un.onInit
   ${Else}
     SetShellVarContext current
     StrCpy $AllUsers 0
+    ReadRegDWORD $StartMenuOwned HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "StartMenuShortcutOwned"
+    ReadRegDWORD $StartMenuDirectoryOwned HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "StartMenuDirectoryOwned"
+    ReadRegDWORD $DesktopOwned HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace" "DesktopShortcutOwned"
+  ${EndIf}
+  ${If} $StartMenuOwned != 1
+    StrCpy $StartMenuOwned 0
+  ${EndIf}
+  ${If} $StartMenuDirectoryOwned != 1
+    StrCpy $StartMenuDirectoryOwned 0
+  ${EndIf}
+  ${If} $DesktopOwned != 1
+    StrCpy $DesktopOwned 0
   ${EndIf}
 FunctionEnd
 
@@ -228,9 +334,15 @@ Section "Uninstall"
   SetRegView 64
   !insertmacro RemovePayload
   Delete "$INSTDIR\uninstall.exe"
-  Delete "$SMPROGRAMS\Android Workspace\Android Workspace.lnk"
-  RMDir "$SMPROGRAMS\Android Workspace"
-  Delete "$DESKTOP\Android Workspace.lnk"
+  ${If} $StartMenuOwned == 1
+    Delete "$SMPROGRAMS\Android Workspace\Android Workspace.lnk"
+  ${EndIf}
+  ${If} $StartMenuDirectoryOwned == 1
+    RMDir "$SMPROGRAMS\Android Workspace"
+  ${EndIf}
+  ${If} $DesktopOwned == 1
+    Delete "$DESKTOP\Android Workspace.lnk"
+  ${EndIf}
   ${If} $AllUsers == 1
     DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace"
   ${Else}
