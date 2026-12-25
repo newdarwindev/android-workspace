@@ -37,6 +37,26 @@ class DecoderBuildTests(unittest.TestCase):
         self.assertNotIn("curl ", build)
         self.assertNotIn("wget ", build)
 
+    def test_windows_dependency_guard_rejects_non_system_imports(self) -> None:
+        build = BUILD.read_text()
+        self.assertIn("-Wl,-Bstatic -lwinpthread -Wl,-Bdynamic", build)
+        self.assertIn("NOTICE-MINGW-W64.txt", build)
+        self.assertIn('"$objdump" -p "$output/$output_name"', build)
+        guard = build.split("    awk '", 1)[1].split("' \"$work/imports.txt\"", 1)[0]
+        for imports, valid in [
+            (["KERNEL32.dll", "msvcrt.dll", "bcrypt.dll"], True),
+            (["KERNEL32.dll", "libwinpthread-1.dll"], False),
+            (["kernel32.dll", "unrecognized.dll"], False),
+            ([], False),
+        ]:
+            with self.subTest(imports=imports):
+                result = subprocess.run(
+                    ["awk", guard],
+                    input="".join(f"    DLL Name: {name}\n" for name in imports),
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode == 0, valid, result.stderr)
+
     def test_abi_bounds_and_exports(self) -> None:
         source = SOURCE.read_text()
         for item in (

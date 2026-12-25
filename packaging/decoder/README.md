@@ -5,7 +5,13 @@ OUTPUT` cross-builds `awdecode.dll` for x86-64 MinGW. The script is offline: put
 the official `ffmpeg-9.1.tar.xz` release archive in `CACHE`. It checks the pinned
 SHA-256 before extraction and refuses a non-empty output directory. Required
 tools are a C compiler, GNU make, tar, xz and binutils; Windows additionally
-needs the `x86_64-w64-mingw32` compiler/binutils. NASM is not used.
+needs MinGW-w64's x86-64 POSIX compiler, binutils, static winpthreads library
+and copyright notices. On Ubuntu these are provided with
+`gcc-mingw-w64-x86-64-posix` and `mingw-w64-x86-64-dev`. Set
+`MINGW_COPYRIGHT` if the toolchain's notices are installed elsewhere.
+The Windows build links the clock helpers statically and checks the DLL
+imports with `objdump`. Only bcrypt, kernel32 and msvcrt may be imported.
+NASM is not used.
 
 The build selects only FFmpeg's H.264 decoder/parser, `libavcodec`, `libavutil`
 and `libswscale`; GPL, version 3, nonfree, programs, networking, automatic

@@ -33,6 +33,10 @@ case "$target" in
         ar=${MINGW_AR:-x86_64-w64-mingw32-ar}
         ranlib=${MINGW_RANLIB:-x86_64-w64-mingw32-ranlib}
         nm=${MINGW_NM:-x86_64-w64-mingw32-nm}
+        objdump=${MINGW_OBJDUMP:-x86_64-w64-mingw32-objdump}
+        notices=${MINGW_COPYRIGHT:-/usr/share/doc/mingw-w64-x86-64-dev/copyright}
+        command -v "$objdump" >/dev/null || { echo "missing Windows objdump" >&2; exit 1; }
+        test -s "$notices" || { echo "missing MinGW-w64 notices" >&2; exit 1; }
         ;;
     *) usage ;;
 esac
@@ -114,6 +118,7 @@ for built_archive in "${archives[@]}"; do
     [[ -f "$built_archive" ]] || { echo "missing selected FFmpeg archive: $built_archive" >&2; exit 1; }
 done
 
+extra_archives=""
 if [[ "$target" == linux ]]; then
     "$cc" "${source_flags[@]}" "${include_flags[@]}" -shared \
         -Wl,--version-script="$HERE/exports.map" -Wl,--exclude-libs,ALL -Wl,--build-id=none \
@@ -123,7 +128,23 @@ else
     "$cc" "${source_flags[@]}" "${include_flags[@]}" -shared \
         -Wl,--exclude-all-symbols -Wl,--build-id=none \
         -o "$output/$output_name" "$HERE/awdecode.c" \
-        "${archives[@]}" -lm -lbcrypt -static-libgcc
+        "${archives[@]}" -lm -lbcrypt -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
+    extra_archives=",libwinpthread.a"
+    # MinGW's POSIX compiler can pull in clock_gettime and nanosleep even
+    # with all threaded decoding disabled. Keep the DLL self-contained.
+    "$objdump" -p "$output/$output_name" > "$work/imports.txt"
+    awk '
+        /DLL Name:/ {
+            name = tolower($NF)
+            if (name !~ /^(bcrypt|kernel32|msvcrt)\.dll$/) {
+                print "Unexpected Windows decoder dependency: " name > "/dev/stderr"
+                bad = 1
+            }
+            if (name == "kernel32.dll") kernel = 1
+        }
+        END { exit (bad || !kernel) }
+    ' "$work/imports.txt"
+    install -m 0644 "$notices" "$output/NOTICE-MINGW-W64.txt"
 fi
 
 install -m 0644 "$src/COPYING.LGPLv2.1" "$output/COPYING.LGPLv2.1"
@@ -160,7 +181,7 @@ archiver=$ar
 archiver_version=$archiver_version
 configure_arguments=${configure[*]}
 compile_flags=-std=c11 -O2 -fPIC -fvisibility=hidden -ffile-prefix-map=SOURCE=/usr/src/ffmpeg
-link_archives=libavcodec.a,libswscale.a,libavutil.a
+link_archives=libavcodec.a,libswscale.a,libavutil.a$extra_archives
 wrapper_source_sha256=$wrapper_sha
 library_sha256=$library_sha
 source_date_epoch=$RELEASE_EPOCH
