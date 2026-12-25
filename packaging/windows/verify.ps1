@@ -594,7 +594,9 @@ function Invoke-PerUserInstallerCheck {
     if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
         Stop-Verification 'uninstaller_missing'
     }
-    if ((Invoke-ProcessCheck $uninstaller @('/S') $installDirectory $SandboxDirectory) -ne 0) {
+    # NSIS parses /S as a raw switch. Keep the working directory outside
+    # the installation so Windows can remove it while the test is running.
+    if ((Invoke-ProcessCheck $uninstaller @('/S') $TestRoot $SandboxDirectory -RawArguments) -ne 0) {
         Stop-Verification 'uninstall_exit_failed'
     }
     # The NSIS bootstrap process can exit while its temporary child finishes.

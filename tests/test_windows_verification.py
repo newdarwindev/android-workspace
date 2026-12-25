@@ -110,6 +110,8 @@ class WindowsVerificationContractTests(unittest.TestCase):
         self.assertIn("An Android Workspace installation already exists for this user", INSTALLER)
         self.assertIn("An all-users Android Workspace installation already exists", INSTALLER)
         self.assertIn("Invoke-PerUserInstallerCheck", VERIFY)
+        self.assertIn("Invoke-ProcessCheck $uninstaller @('/S') $TestRoot $SandboxDirectory -RawArguments", VERIFY)
+        self.assertNotIn("Invoke-ProcessCheck $uninstaller @('/S') $installDirectory", VERIFY)
         self.assertIn("uninstall_left_registry_entry", VERIFY)
         self.assertIn("Remove-Item -LiteralPath $testRoot -Recurse -Force", VERIFY)
         self.assertIn("if ($success -and $null -ne $testRoot", VERIFY)
