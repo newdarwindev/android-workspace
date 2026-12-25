@@ -1,0 +1,110 @@
+name: Android Workspace release
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Candidate {0}', inputs.version) || format('Publish {0}', github.ref_name) }}
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable candidate version without the v prefix
+        required: true
+        type: string
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions: {}
+concurrency:
+  group: android-workspace-release
+  cancel-in-progress: false
+env:
+  PYTHONUNBUFFERED: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONNOUSERSITE: '1'
+
+jobs:
+  candidate:
+    name: candidate
+    if: >-
+      github.repository == 'newdarwindev/android-workspace' &&
+      github.repository_owner_id == '329000935' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.actor_id == '329000935' &&
+      github.triggering_actor == 'newdarwindev' &&
+      github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Linux, X64, android-workspace, 'aw-${{ github.run_id }}-${{ github.run_attempt }}']
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the reviewed candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build five packages and validate synthetic screenshots
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          python3 -B -m ci.candidate --version "$RELEASE_VERSION" --output "$HOME/export/candidate"
+          cd "$HOME/export/candidate"
+          {
+            echo '### Private candidate'
+            echo 'Five packages and 46 synthetic captures passed the isolated checks.'
+            echo 'Native Windows and attended phone tests are still required.'
+            echo
+            echo 'SHA-256 of the checksum file'
+            sha256sum assets/SHA256SUMS
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: publish
+    if: >-
+      github.repository == 'newdarwindev/android-workspace' &&
+      github.repository_owner_id == '329000935' &&
+      github.event_name == 'push' && github.event.created &&
+      !github.event.deleted && !github.event.forced &&
+      github.actor_id == '329000935' &&
+      github.triggering_actor == 'newdarwindev' &&
+      github.ref_type == 'tag' && github.ref_protected &&
+      github.event.repository.visibility == 'public'
+    runs-on: [self-hosted, Linux, X64, android-workspace, 'aw-${{ github.run_id }}-${{ github.run_attempt }}']
+    timeout-minutes: 220
+    permissions:
+      actions: read
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check out the protected revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the owner approval and render the reviewed changelog
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -B -m ci.publish verify --version "${GITHUB_REF_NAME#v}" --revision "$GITHUB_SHA" \
+            --root "$HOME/import" --output "$HOME/export/publication"
+      - name: Stage the Pages site
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: /home/runner/export/publication/site
+          retention-days: 1
+      - name: Publish the exact tested packages
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -B -m ci.publish release --version "${GITHUB_REF_NAME#v}" --revision "$GITHUB_SHA" \
+            --root "$HOME/import" --output "$HOME/export/publication"
+      - name: Deploy GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
