@@ -16,9 +16,9 @@
       if (!releases.length) return;
       const latest = releases[0];
       const meta = document.querySelector('#release-meta');
-      if (meta) meta.textContent = `VERSION ${latest.version}  ·  ${latest.date}  ·  ${latest.files.length} release formats`;
+      if (meta) meta.textContent = `${latest.is_preview ? 'PUBLIC PREVIEW · ' : ''}VERSION ${latest.version}  ·  ${latest.date}  ·  ${latest.files.length} release formats`;
       const list = document.querySelector('#downloads');
-      if (list) list.innerHTML = latest.files.map((file) => `<article class="download-row"><span class="download-platform">${platformFor(file.name)}</span><span class="download-format">${labelFor(file.name)}${recommended(file.name) ? ' <span class="recommend-tag">Recommended</span>' : ''}</span><span class="download-integrity"><span>${formatSize(file.size)}</span><code title="SHA-256 ${esc(file.sha256)}">SHA-256 ${esc(file.sha256)}</code></span><a class="download-button" aria-label="Download ${esc(labelFor(file.name))} for ${platformFor(file.name)}" href="${assetHref(latest.version, file.name)}">↓</a></article>`).join('');
+      if (list) list.innerHTML = latest.files.map((file) => `<article class="download-row"><span class="download-platform">${platformFor(file.name)}</span><span class="download-format">${labelFor(file.name)}${recommended(file.name) ? ' <span class="recommend-tag">Recommended</span>' : ''}${latest.is_preview && file.name.endsWith('-setup.exe') ? ' <span class="unsigned-tag">Unsigned</span>' : ''}</span><span class="download-integrity"><span>${formatSize(file.size)}</span><code title="SHA-256 ${esc(file.sha256)}">SHA-256 ${esc(file.sha256)}</code></span><a class="download-button" aria-label="Download ${esc(labelFor(file.name))} for ${platformFor(file.name)}" href="${assetHref(latest.version, file.name)}">↓</a></article>`).join('');
       const releaseLink = document.querySelector('#release-page-link');
       if (releaseLink) releaseLink.href = 'latest/';
       const story = document.querySelector('#latest-story');
@@ -27,7 +27,7 @@
         story.innerHTML = `<div class="gallery-teasers">${shots.map((shot) => `<figure class="gallery-teaser"><img src="releases/${encodeURIComponent(latest.version)}/${shot.path.split('/').map(encodeURIComponent).join('/')}" alt="${esc(shot.alt)}"><figcaption><strong>${esc(shot.caption)}</strong><span>${esc(shot.platform)}</span></figcaption></figure>`).join('')}</div><p class="microcopy">${esc(latest.version)} · synthetic test gallery</p>`;
       }
       const archive = document.querySelector('.archive-list');
-      if (archive) archive.innerHTML = releases.map((item) => `<li><time datetime="${esc(item.date)}">${esc(item.date)}</time><strong>Android Workspace ${esc(item.version)}</strong><a href="../releases/${encodeURIComponent(item.version)}/">Release notes ↗</a></li>`).join('');
+      if (archive) archive.innerHTML = releases.map((item) => `<li><time datetime="${esc(item.date)}">${esc(item.date)}</time><strong>Android Workspace ${esc(item.version)}${item.is_preview ? ' <span class="preview-tag">Public preview</span>' : ''}</strong><a href="../releases/${encodeURIComponent(item.version)}/">Release notes ↗</a></li>`).join('');
     } catch (_error) {
       // The built-in page copy remains useful if a generated index is unavailable.
     }

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Stable candidate version without the v prefix
+        description: Stable or preview version without the v prefix
         required: true
         type: string
   push:
@@ -51,7 +51,7 @@ jobs:
           {
             echo '### Private candidate'
             echo 'Five packages and 46 synthetic captures passed the isolated checks.'
-            echo 'Native Windows and attended phone tests are still required.'
+            echo 'Native Windows checks are required. Stable releases also require attended phone tests.'
             echo
             echo 'SHA-256 of the checksum file'
             sha256sum assets/SHA256SUMS

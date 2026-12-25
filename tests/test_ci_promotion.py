@@ -114,6 +114,42 @@ class Promotion(unittest.TestCase):
         with self.assertRaises(ValueError):
             publish.site_digest(self.root)
 
+    def test_preview_publishes_without_marking_latest(self):
+        version = "1.0.0-preview.1"
+        folder = self.root / "candidate/assets"
+        folder.mkdir(parents=True)
+        (folder / "SHA256SUMS").write_text("fixture")
+        notes = self.root / "site/releases" / version / "notes.md"
+        notes.parent.mkdir(parents=True)
+        notes.write_text("preview")
+        record = {"checksums_sha256": c.digest(folder / "SHA256SUMS"), "site_sha256": "verified"}
+        c.save(self.root / "review.json", record)
+        draft = {"id": 5, "tag_name": "v" + version, "name": "Android Workspace " + version,
+                 "prerelease": True, "draft": True, "body": "preview", "assets": []}
+        with patch.object(publish, "protected_tag", return_value=record), \
+                patch.object(publish, "site_digest", return_value="verified"), \
+                patch.object(c, "verify_candidate"), patch.object(publish, "remote_assets", return_value=[]), \
+                patch.object(publish, "api", side_effect=[[], [draft], draft, draft, dict(draft, draft=False)]), \
+                patch.object(publish, "gh_release") as gh:
+            publish.release(self.root, self.root, version, self.expected)
+        self.assertEqual([call.args[0] for call in gh.call_args_list], ["create", "edit"])
+        for command in gh.call_args_list:
+            self.assertIn("--prerelease", command.args)
+            self.assertIn("--latest=false", command.args)
+            self.assertNotIn("--latest", command.args)
+
+    def test_stable_preserves_preview_archive(self):
+        with patch.object(publish, "git", return_value="v1.0.0-preview.1"):
+            self.assertEqual(publish.archive(self.root, "1.0.0-preview.1"), (None, None))
+            with self.assertRaises(ValueError):
+                publish.archive(self.root, "1.0.0")
+            previous = self.root / "previous"
+            previous.mkdir()
+            c.save(previous / "releases.json", {"releases": [{"version": "1.0.0-preview.1"}]})
+            with patch.object(publish, "site_digest"):
+                self.assertEqual(publish.archive(self.root, "1.0.0"),
+                                 (previous, previous / "releases/1.0.0-preview.1"))
+
     def test_every_remote_byte_must_match(self):
         path = self.root / "asset"
         path.write_bytes(b"one")

@@ -17,7 +17,7 @@ from scripts import site_release
 
 SITE_FILE = re.compile(
     r"(?:index\.html|releases\.json|atom\.xml|(?:archive|latest)/index\.html|assets/site\.(?:css|js)"
-    r"|releases/[0-9]+\.[0-9]+\.[0-9]+/(?:index\.html|notes\.md|gallery/[A-Za-z0-9_.-]+\.png))")
+    r"|releases/[0-9]+\.[0-9]+\.[0-9]+(?:-preview\.[1-9][0-9]{0,4})?/(?:index\.html|notes\.md|gallery/[A-Za-z0-9_.-]+\.png))")
 BASE_FILES = {"index.html", "releases.json", "atom.xml", "latest/index.html", "archive/index.html",
               "assets/site.css", "assets/site.js"}
 
@@ -41,18 +41,19 @@ def site_digest(folder):
 
 def archive(root, version):
     previous = root / "previous"
-    if version == "1.0.0":
-        require(not previous.exists() and not previous.is_symlink(), "Unexpected pre-release archive")
+    tags = git("tag", "--list", "v*").splitlines()
+    prior = {tag[1:] for tag in tags if c.VERSION.fullmatch(tag[1:]) and
+             c.order(tag[1:]) < c.order(version)}
+    if not prior:
+        require(version in ("1.0.0-preview.1", "1.0.0") and not previous.exists()
+                and not previous.is_symlink(), "Unexpected or incomplete release archive")
         return None, None
     site_digest(previous)
     data = c.load(previous / "releases.json", 24_000_000)
     versions = [item["version"] for item in data["releases"]]
     require(versions and all(c.VERSION.fullmatch(v) for v in versions), "Missing previous gallery")
-    tags = git("tag", "--list", "v*").splitlines()
-    prior = {tag[1:] for tag in tags if c.VERSION.fullmatch(tag[1:]) and
-             tuple(map(int, tag[1:].split("."))) < tuple(map(int, version.split(".")))}
     require(set(versions) == prior and len(versions) == len(prior), "Previous releases are incomplete")
-    latest = max(versions, key=lambda v: tuple(map(int, v.split("."))))
+    latest = max(versions, key=c.order)
     return previous, previous / "releases" / latest
 
 
@@ -68,7 +69,12 @@ def review(root, out, version, revision, date, approved=None):
     published = dt.date.fromisoformat(date)
     require(c.timestamp(build["created"]).date() <= published <= dt.datetime.now(dt.timezone.utc).date(),
             "Incorrect review date")
-    live, live_digest = acceptance.validate(root / "live", assets, build)
+    if c.is_preview(version):
+        require(not (root / "live").exists() and not (root / "live").is_symlink(),
+                "Public previews accept synthetic evidence only")
+        live, live_digest = [], None
+    else:
+        live, live_digest = acceptance.validate(root / "live", assets, build)
     native_shots = native.validate(root / "native", assets, build)
     require(c.screenshot_index(synthetic, c.LINUX) == build["synthetic"], "Linux evidence has changed")
     previous, previous_release = archive(root, version)
@@ -95,7 +101,7 @@ def review(root, out, version, revision, date, approved=None):
     if approved is not None:
         require(record == approved, "Private evidence or public review has changed")
     c.save(out / "review.json", record)
-    print(f"Verified {details['screenshots']} synthetic captures, three live results and five formats")
+    print(f"Verified {details['screenshots']} synthetic captures, {len(live)} live results and five formats")
     print("Review SHA-256", c.digest(out / "review.json"))
     return record
 
@@ -169,25 +175,28 @@ def release(root, out, version, revision):
     paths = sorted(assets.iterdir())
     tag = "v" + version
     title = "Android Workspace " + version
+    preview = c.is_preview(version)
+    flags = ["--prerelease", "--latest=false"] if preview else []
     notes = out / "site/releases" / version / "notes.md"
     matches = [r for r in api(BASE + "/releases?per_page=100") if r["tag_name"] == tag]
     require(len(matches) <= 1, "Unexpected duplicate releases")
     if not matches:
-        gh_release("create", tag, "--verify-tag", "--draft", "--title", title, "--notes-file", notes)
+        gh_release("create", tag, "--verify-tag", "--draft", "--title", title, "--notes-file", notes, *flags)
         matches = [r for r in api(BASE + "/releases?per_page=100") if r["tag_name"] == tag]
     require(len(matches) == 1, "Release draft is unavailable")
     path = BASE + "/releases/" + str(matches[0]["id"])
     draft = api(path)
-    require(draft["tag_name"] == tag and draft["name"] == title and not draft["prerelease"]
+    require(draft["tag_name"] == tag and draft["name"] == title and draft["prerelease"] is preview
             and (draft["body"] or "").replace("\r\n", "\n").strip() == notes.read_text().strip(),
             "Unexpected existing release contents")
     if draft["draft"]:
         for name in remote_assets(draft, paths, partial=True):
             gh_release("upload", tag, assets / name)
         remote_assets(api(path), paths)
-        gh_release("edit", tag, "--draft=false", "--verify-tag", "--latest")
+        gh_release("edit", tag, "--draft=false", "--verify-tag", *(flags or ["--latest"]))
     final = api(path)
-    require(final["draft"] is False and final["tag_name"] == tag, "Release is still a draft")
+    require(final["draft"] is False and final["tag_name"] == tag and final["prerelease"] is preview,
+            "Release state differs from approval")
     remote_assets(final, paths)
     print("GitHub Release asset digests verified")
 

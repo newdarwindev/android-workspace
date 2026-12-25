@@ -47,6 +47,13 @@ SAFE_DESCRIPTION_WORDS = set("""
 add adjust assemble build change create fix improve introduce make move package prevent recover refine remove restore support test tile update use verify scaffold project
 android workspace ssh adb usb wifi xfce gnome linux windows bazzite kali flatpak debian python gtk vte tmux x11 github pages ffmpeg scrcpy hid logcat rdp shift-click sha256 json png atom
 version versioned download downloads page pages synthetic visual changelog package packages runtime runtimes native installer installers portable archive archives
+stable outstanding unsigned checks preview previews formats beta content during promote promotion public record report
+annotated architecture bind candidate captures check clients collect colors commits comparisons copies count decoders diagnostics
+directory disposable embed evidence existing export fictional file final finish five fixtures fonts fresh gate handle hold
+icon icons identities import include incompatible incomplete inputs inside installation installed installs integrity job keys
+large launcher license limit live load missing module notices occupied offline or order output owner ownership payload per
+pinned preflight private protect publish reconnects reject releases requests require restrict results revision runner runners
+scales scaling screenshots sources tags tested title truecolor validate video wait workspaces branch describe document
 locally authorized phone phones interactive mirroring mirror mirrors terminal terminals pane panes locate packaged helper helpers pin independently user config
 isolated device lifecycle suite render previews preview edge compact multiple show select selection focus control controls status logs dashboard screen screens
 workspace desktop desktop-mode settings launch launchers linux windows macos test tests layout portrait landscape rotate rotation paused pause resume reconnect connection
@@ -83,6 +90,19 @@ MAX_SCREENSHOT_DIMENSION = 8000
 MAX_SCREENSHOT_PIXELS = 12_000_000
 MAX_NOTE_CHARS = 800
 LIVE_SCENARIO_LABEL = "Live device and workspace checks"
+VERSION_PATTERN = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-preview\.(0|[1-9]\d*))?\Z")
+
+
+def _version_key(version: str) -> tuple[int, int, int, int, int]:
+    match = VERSION_PATTERN.fullmatch(version)
+    if not match:
+        _fail("version must be N.N.N or N.N.N-preview.N")
+    major, minor, patch, preview = match.groups()
+    return (int(major), int(minor), int(patch), 0 if preview is not None else 1, int(preview or 0))
+
+
+def _is_preview(version: str) -> bool:
+    return "-preview." in version
 
 
 class ReleaseError(ValueError):
@@ -200,8 +220,8 @@ def validate_release(release_dir: Path) -> dict:
     if not isinstance(release, dict) or isinstance(release.get("schema"), bool) or not isinstance(release.get("schema"), int) or release.get("schema") != 1:
         _fail("release.json must use schema 1")
     version = release.get("version")
-    if not isinstance(version, str) or not re.fullmatch(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", version):
-        _fail("version must be a plain semantic version such as 1.0.0")
+    if not isinstance(version, str) or not VERSION_PATTERN.fullmatch(version):
+        _fail("version must be N.N.N or N.N.N-preview.N")
     revision = release.get("revision")
     if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", revision):
         _fail("revision must be a 40-character Git commit hash")
@@ -236,8 +256,13 @@ def validate_release(release_dir: Path) -> dict:
     files.sort(key=lambda item: next(i for i, suffix in enumerate(ASSET_SUFFIXES) if item["name"].endswith(suffix)))
 
     live_tests = release.get("live_tests")
-    if not isinstance(live_tests, list) or len(live_tests) != len(PLATFORMS):
-        _fail("live_tests must contain one summary for each supported platform")
+    if _is_preview(version):
+        if live_tests != []:
+            _fail("preview releases must have an empty live_tests list; live checks are outstanding")
+    elif not isinstance(live_tests, list) or len(live_tests) != len(PLATFORMS):
+        _fail("stable live_tests must contain one summary for each supported platform")
+    if _is_preview(version):
+        live_tests = []
     checked: dict[str, bool] = {platform: False for platform in PLATFORMS}
     for item in live_tests:
         if not isinstance(item, dict):
@@ -253,7 +278,7 @@ def validate_release(release_dir: Path) -> dict:
         if isinstance(phones, bool) or not isinstance(phones, int) or phones < 2 or passed is not True:
             _fail("each live platform check must pass with at least two authorized phones")
         checked[platform] = True
-    if not all(checked.values()):
+    if not _is_preview(version) and not all(checked.values()):
         _fail("live_tests must include a passing test for each supported platform")
 
     raw_shots = release.get("screenshots")
@@ -294,6 +319,7 @@ def validate_release(release_dir: Path) -> dict:
         checked_live.append({"platform": item["platform"], "phones": item["phones"],
                              "scenario": LIVE_SCENARIO_LABEL, "passed": True})
     return {"schema": 1, "version": version, "revision": revision, "date": date.isoformat(), "files": files,
+            "is_preview": _is_preview(version),
             "screenshots": screenshots, "live_tests": sorted(checked_live, key=lambda item: item["platform"])}
 
 
@@ -353,13 +379,16 @@ def _git_changes(repo: Path, revision: str, version: str) -> list[dict[str, str]
     tags = subprocess.run(["git", "tag", "--list", "v*"], cwd=repo, capture_output=True, text=True)
     if tags.returncode:
         _fail("could not read local Git tags")
-    target = tuple(map(int, version.split(".")))
-    previous: tuple[int, int, int] | None = None
+    target = _version_key(version)
+    previous: tuple[int, int, int, int, int] | None = None
     previous_tag = ""
     for tag in tags.stdout.splitlines():
-        match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", tag.strip())
+        match = re.fullmatch(r"v(.+)", tag.strip())
         if match:
-            candidate = tuple(map(int, match.groups()))
+            try:
+                candidate = _version_key(match.group(1))
+            except ReleaseError:
+                continue
             if candidate < target and (previous is None or candidate > previous):
                 previous, previous_tag = candidate, tag.strip()
     if previous_tag:
@@ -515,10 +544,15 @@ def _release_notes_markdown(release: dict, notes: dict[str, list[str]], changes:
         f"## Release record\n- Version: {release['version']}\n- Published: {release['date']}\n"
         f"- Source revision: `{release['revision']}`"
     )
-    sections.append("## Live validation\n" + "\n".join(
-        f"- {item['platform']}: {item['phones']} phones; {item['scenario']}."
-        for item in release["live_tests"]
-    ))
+    permalink = f"https://newdarwindev.github.io/android-workspace/releases/{release['version']}/"
+    sections.append(f"[View the changelog and synthetic screenshot gallery]({permalink})")
+    if _is_preview(release["version"]):
+        sections.append("## Live checks outstanding\n- Linux XFCE\n- Bazzite Desktop\n- Windows\n- The Windows installer is unsigned.")
+    else:
+        sections.append("## Live validation\n" + "\n".join(
+            f"- {item['platform']}: {item['phones']} phones; {item['scenario']}."
+            for item in release["live_tests"]
+        ))
     for heading in SECTIONS:
         bullets = notes.get(heading, [])
         if bullets:
@@ -544,16 +578,22 @@ def _change_badge(changed: bool | None, first_release: bool = False) -> str:
 
 def _release_page(release: dict, notes: dict[str, list[str]], changes: list[dict[str, str]]) -> str:
     version, date = release["version"], release["date"]
-    first_release = version == "1.0.0"
+    first_release = all(shot.get("changed") is None for shot in release["screenshots"])
+    is_preview = _is_preview(version)
     live_checks = "".join(
         f'<li><strong>{_h(item["platform"])}</strong><span>{item["phones"]} phones · {_h(item["scenario"])}</span></li>'
         for item in release["live_tests"]
     )
+    if is_preview:
+        status_block = '''<section class="preview-status" aria-labelledby="preview-status-title"><p class="preview-eyebrow">Public preview</p><h2 id="preview-status-title">Stable 1.0.0 is on hold</h2><p>The five package builds and basic checks passed. Live device checks remain outstanding on all three platforms.</p><h3>Outstanding live checks</h3><ul><li>Linux XFCE</li><li>Bazzite Desktop</li><li>Windows</li></ul></section>'''
+    else:
+        status_block = f'<section class="live-validation" aria-labelledby="live-validation-title"><h2 id="live-validation-title">Live validation</h2><p>Passing workspace checks were recorded for each supported desktop.</p><ul>{live_checks}</ul></section>'
     assets = []
     for file in release["files"]:
         platform, label = _asset_label(file["name"])
         recommended = '<span class="recommend-tag">Recommended</span>' if _recommended(file["name"]) else ""
-        assets.append(f'<tr><td>{_h(platform)}</td><td><strong>{_h(label)}</strong> {recommended}<br><code>{_h(file["name"])}</code></td><td>{file["size"]:,} bytes<br><code>{_h(file["sha256"])}</code></td><td><a class="asset-download" href="{_h(_assets_url(version, file["name"]))}">Download</a></td></tr>')
+        unsigned = '<span class="unsigned-tag">Unsigned Windows installer</span>' if is_preview and file["name"].endswith("-setup.exe") else ""
+        assets.append(f'<tr><td>{_h(platform)}</td><td><strong>{_h(label)}</strong> {recommended} {unsigned}<br><code>{_h(file["name"])}</code></td><td>{file["size"]:,} bytes<br><code>{_h(file["sha256"])}</code></td><td><a class="asset-download" href="{_h(_assets_url(version, file["name"]))}">Download</a></td></tr>')
     def figure(shot: dict, featured: bool = False) -> str:
         local = "/".join(_h(piece) for piece in PurePosixPath(shot["path"]).parts)
         loading = "eager" if featured else "lazy"
@@ -571,37 +611,45 @@ def _release_page(release: dict, notes: dict[str, list[str]], changes: list[dict
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Android Workspace {version} release notes and downloads."><title>Android Workspace {version} — Release notes</title><link rel="stylesheet" href="../../assets/site.css"></head>
 <body><a class="skip-link" href="#main">Skip to content</a><header class="site-header wrap"><a class="brand" href="../../"><span class="brand-mark" aria-hidden="true">A</span><span>Android <b>Workspace</b></span></a><nav aria-label="Main navigation"><a href="../../#download">Download</a><a href="../../archive/">Archive</a><a href="../../atom.xml">Atom feed</a><a class="repo-link" href="{REPO_URL}">GitHub ↗</a></nav></header>
-<main id="main" class="subpage wrap"><p class="subpage-kicker">Release journal · {version}</p><h1>Make room<br><em>for the work.</em></h1><p class="sublede">Android Workspace {version} brings a more considered way to view Android screens, organize terminal panes, and keep useful controls close at hand.</p>
+<main id="main" class="subpage wrap">{'<p class="public-preview-label">PUBLIC PREVIEW</p>' if is_preview else ''}<p class="subpage-kicker">Release journal · {version}</p><h1>{'Public preview<br><em>for review.</em>' if is_preview else 'Make room<br><em>for the work.</em>'}</h1><p class="sublede">{'Five package builds and basic checks passed. Live device checks remain outstanding.' if is_preview else f'Android Workspace {version} brings a more considered way to view Android screens, organize terminal panes, and keep useful controls close at hand.'}</p>
 <div class="release-summary"><div class="summary-cell"><span>Version</span><strong>{version}</strong></div><div class="summary-cell"><span>Published</span><strong>{_h(_short_date(date))}</strong></div><div class="summary-cell"><span>Source revision</span><code>{_h(release["revision"])}</code></div></div>
-<section class="live-validation" aria-labelledby="live-validation-title"><h2 id="live-validation-title">Live validation</h2><p>Passing workspace checks were recorded for each supported desktop.</p><ul>{live_checks}</ul></section>
+{status_block}
 <div class="notes-grid">{_render_notes(notes, changes)}</div>
 <section class="gallery-section" aria-labelledby="gallery-title"><h2 id="gallery-title">A closer look</h2><p class="sublede">Synthetic test images show the interface with fictional example content. Each image opens at full size.</p><div class="gallery-featured-wrap">{featured}<ol class="feature-key"><li><span>01</span>Screen tiles share one workspace view.</li><li><span>02</span>Terminal tools stay beside the screens.</li></ol></div><div class="gallery-page-grid">{visible_gallery}</div>{unchanged_section}</section>
-<section class="release-assets"><h2>Downloads</h2><p class="sublede">Choose one of the five release formats. Verify the listed SHA-256 digest after download.</p><p class="install-notes-link"><a href="notes.md">Read install and migration notes</a></p><table class="asset-table"><thead><tr><th>Platform</th><th>Format</th><th>Size · SHA-256</th><th></th></tr></thead><tbody>{''.join(assets)}</tbody></table></section>
+<section class="release-assets"><h2>Downloads</h2><p class="sublede">Choose one of the five release formats. Verify the listed SHA-256 digest after download.</p><p class="install-notes-link"><a href="notes.md">Read install and migration notes</a></p>{'<p class="unsigned-notice">The Windows installer is unsigned. Windows may show a security prompt.</p>' if is_preview else ''}<table class="asset-table"><thead><tr><th>Platform</th><th>Format</th><th>Size · SHA-256</th><th></th></tr></thead><tbody>{''.join(assets)}</tbody></table></section>
 <section class="release-evidence"><h2>Integrity and source files</h2><p class="sublede">Release records and component source references accompany the five packages.</p><ul>{''.join(f'<li><a href="{_h(_release_asset_url(version, name))}">{_h(label)}</a></li>' for name, label in RELEASE_DOCUMENT_LINKS)}</ul><p class="copyright-note">Copyright © 2026 Android Workspace contributors. All rights reserved. Component licensing and third-party notices are listed in components.json.</p></section>
 <p><a class="release-notes-file" href="notes.md">Download these release notes as Markdown</a></p><a class="back-link" href="../../">← Back to the release journal</a></main>
 <footer class="site-footer wrap"><a class="brand" href="../../"><span class="brand-mark" aria-hidden="true">A</span><span>Android <b>Workspace</b></span></a><p>Thoughtful tools for working across Android screens.</p><div class="footer-links"><a href="../../atom.xml">Atom updates</a><a href="{REPO_URL}">Project on GitHub ↗</a></div><small>{_h(_short_date(date))}</small></footer></body></html>'''
 
 
 def _archive_page(releases: list[dict]) -> str:
-    rows = "".join(f'<li><time datetime="{_h(item["date"])}">{_h(item["date"])}</time><strong>Android Workspace {_h(item["version"])}</strong><a href="../releases/{_h(item["version"])}/">Release notes ↗</a></li>' for item in releases)
+    row_parts = []
+    for item in releases:
+        preview_tag = '<span class="preview-tag">Public preview</span>' if _is_preview(item["version"]) else ""
+        row_parts.append(f'<li><time datetime="{_h(item["date"])}">{_h(item["date"])}</time><strong>Android Workspace {_h(item["version"])} {preview_tag}</strong><a href="../releases/{_h(item["version"])}/">Release notes ↗</a></li>')
+    rows = "".join(row_parts)
     return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Previous versions — Android Workspace</title><link rel="stylesheet" href="../assets/site.css"></head><body><a class="skip-link" href="#main">Skip to content</a><header class="site-header wrap"><a class="brand" href="../"><span class="brand-mark" aria-hidden="true">A</span><span>Android <b>Workspace</b></span></a><nav aria-label="Main navigation"><a href="../#download">Download</a><a href="../atom.xml">Atom feed</a><a class="repo-link" href="{REPO_URL}">GitHub ↗</a></nav></header><main id="main" class="subpage archive-page wrap"><p class="subpage-kicker">Release archive</p><h1>Previous<br><em>versions.</em></h1><p class="sublede">Permanent notes and downloads for every published version.</p><h2>All releases</h2><ol class="archive-list">{rows or '<li><strong>The first release page will appear here after publication.</strong></li>'}</ol><a class="back-link" href="../">← Back to the release journal</a></main><footer class="site-footer wrap"><a class="brand" href="../"><span class="brand-mark" aria-hidden="true">A</span><span>Android <b>Workspace</b></span></a><p>Thoughtful tools for working across Android screens.</p><div class="footer-links"><a href="../atom.xml">Atom updates</a><a href="{REPO_URL}">Project on GitHub ↗</a></div><small>Android Workspace</small></footer></body></html>'''
 
 
 def _home_page(template: str, release: dict) -> str:
-    meta = f"VERSION {release['version']}  ·  {release['date']}  ·  5 release formats"
+    preview = _is_preview(release["version"])
+    meta = f"{'PUBLIC PREVIEW · ' if preview else ''}VERSION {release['version']}  ·  {release['date']}  ·  5 release formats"
+    public_status = (f'''<section class="home-preview-status wrap" aria-labelledby="home-preview-title"><p class="preview-eyebrow">Public preview · Stable 1.0.0 is on hold</p><h2 id="home-preview-title">Package builds and basic checks passed.</h2><p>Live device checks remain outstanding for Linux XFCE, Bazzite Desktop, and Windows. No live validation is claimed.</p><p class="unsigned-notice">The Windows installer is unsigned. Windows may show a security prompt.</p><a class="text-link" href="releases/{release["version"]}/notes.md">Read the preview installation guidance</a></section>''' if preview else "")
     rows = []
     for file in release["files"]:
         platform, label = _asset_label(file["name"])
         size = f"{file['size'] / 1024 ** 3:.2f} GB" if file["size"] >= 1024 ** 3 else f"{file['size'] / 1024 ** 2:.1f} MB"
         recommended = '<span class="recommend-tag">Recommended</span>' if _recommended(file["name"]) else ""
-        rows.append(f'<article class="download-row"><span class="download-platform">{_h(platform)}</span><span class="download-format">{_h(label)} {recommended}</span><span class="download-integrity"><span>{size}</span><code title="SHA-256 {_h(file["sha256"])}">SHA-256 {_h(file["sha256"])}</code></span><a class="download-button" aria-label="Download {_h(label)} for {_h(platform)}" href="{_h(_assets_url(release["version"], file["name"]))}">↓</a></article>')
+        unsigned = '<span class="unsigned-tag">Unsigned</span>' if preview and file["name"].endswith("-setup.exe") else ""
+        rows.append(f'<article class="download-row"><span class="download-platform">{_h(platform)}</span><span class="download-format">{_h(label)} {recommended} {unsigned}</span><span class="download-integrity"><span>{size}</span><code title="SHA-256 {_h(file["sha256"])}">SHA-256 {_h(file["sha256"])}</code></span><a class="download-button" aria-label="Download {_h(label)} for {_h(platform)}" href="{_h(_assets_url(release["version"], file["name"]))}">↓</a></article>')
     teaser = []
     for shot in release["screenshots"][:3]:
         name = PurePosixPath(shot["path"]).name
         src = f"releases/{release['version']}/gallery/{_h(name)}"
         teaser.append(f'<figure class="gallery-teaser"><img src="{src}" alt="{_h(shot["alt"])}" width="{shot["width"]}" height="{shot["height"]}"><figcaption><strong>{_h(shot["caption"])}</strong><span>{_h(shot["platform"])}</span></figcaption></figure>')
     story = f'<div id="latest-story" class="story-card"><div class="gallery-teasers">{"".join(teaser)}</div><div class="story-cta"><span>Android Workspace {release["version"]} · synthetic test gallery</span><a class="text-link" href="releases/{release["version"]}/">View the full gallery and release notes ↗</a></div></div>'
-    return (template.replace("LATEST_RELEASE_META", _h(meta))
+    return (template.replace("<!--PUBLIC_STATUS-->", public_status)
+            .replace("LATEST_RELEASE_META", _h(meta))
             .replace("LATEST_DOWNLOADS", "".join(rows))
             .replace("LATEST_STORY", story)
             .replace("LATEST_RELEASE_PAGE", release["version"]))
@@ -623,7 +671,7 @@ def _feed(releases: list[dict]) -> str:
         ET.SubElement(entry, f"{{{atom}}}title").text = f"Android Workspace {release['version']}"
         ET.SubElement(entry, f"{{{atom}}}updated").text = release["date"] + "T00:00:00Z"
         ET.SubElement(entry, f"{{{atom}}}link", {"href": page_url, "rel": "alternate", "type": "text/html"})
-        ET.SubElement(entry, f"{{{atom}}}summary").text = "Release notes, synthetic gallery, and checksum details."
+        ET.SubElement(entry, f"{{{atom}}}summary").text = ("Public preview. Stable 1.0.0 remains on hold while live device checks are outstanding." if _is_preview(release["version"]) else "Release notes, synthetic gallery, live validation, and checksum details.")
     return '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(feed, encoding="unicode")
 
 
@@ -647,7 +695,7 @@ def _load_previous(previous: Path | None) -> list[dict]:
     out = []
     seen_versions: set[str] = set()
     for item in data["releases"]:
-        if not isinstance(item, dict) or not re.fullmatch(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", str(item.get("version", ""))):
+        if not isinstance(item, dict) or not isinstance(item.get("version"), str) or not VERSION_PATTERN.fullmatch(item["version"]):
             _fail("previous site contains an invalid version")
         version = item["version"]
         if version in seen_versions:
@@ -742,11 +790,11 @@ def build_site(
     old_releases = _load_previous(previous_site)
     old_versions = {item["version"] for item in old_releases}
     if old_versions and release["version"] not in old_versions:
-        newest_previous = max((tuple(map(int, version.split("."))) for version in old_versions))
-        if tuple(map(int, release["version"].split("."))) < newest_previous:
+        newest_previous = max((_version_key(version) for version in old_versions))
+        if _version_key(release["version"]) < newest_previous:
             _fail("new release version is older than the previous site archive")
     releases = [release] + [item for item in old_releases if item.get("version") != release["version"]]
-    releases.sort(key=lambda item: tuple(map(int, item["version"].split("."))), reverse=True)
+    releases.sort(key=lambda item: _version_key(item["version"]), reverse=True)
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     if not output.is_dir():
@@ -805,14 +853,17 @@ def build_site(
     latest_page = f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta http-equiv="refresh" content="0; url={latest_target}"><link rel="canonical" href="{latest_target}"><title>Latest Android Workspace release</title><link rel="stylesheet" href="../assets/site.css"></head><body><main id="main" class="subpage wrap"><h1>Opening Android Workspace {release['version']}</h1><p><a href="{latest_target}">Continue to the latest release notes and gallery.</a></p></main><script>location.replace({json.dumps(latest_target)});</script></body></html>'''
     _check_output_file(output / "latest" / "index.html")
     (output / "latest" / "index.html").write_text(latest_page, encoding="utf-8")
-    public_releases = [{"version": item["version"], "date": item["date"], "files": item.get("files", []), "screenshots": item.get("screenshots", []), "changes": item.get("changes", [])} for item in releases]
+    public_releases = [{"version": item["version"], "date": item["date"], "is_preview": _is_preview(item["version"]), "files": item.get("files", []), "screenshots": item.get("screenshots", []), "changes": item.get("changes", [])} for item in releases]
     current_index = next(index for index, item in enumerate(public_releases) if item["version"] == release["version"])
     public_releases[current_index]["changes"] = changes
     _check_output_file(output / "releases.json")
     _check_output_file(output / "atom.xml")
     (output / "releases.json").write_text(json.dumps({"schema": 1, "releases": public_releases}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (output / "atom.xml").write_text(_feed(releases), encoding="utf-8")
-    return {"version": release["version"], "changes": changes, "changes_sha256": changes_sha256, "files": len(release["files"]), "screenshots": len(release["screenshots"]), "live_platforms": len(release["live_tests"]), "preview": preview}
+    return {"version": release["version"], "changes": changes, "changes_sha256": changes_sha256,
+            "files": len(release["files"]), "screenshots": len(release["screenshots"]),
+            "live_platforms": len(release["live_tests"]), "is_preview_release": _is_preview(release["version"]),
+            "preview": preview}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -830,7 +881,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"site_release: {exc}", file=sys.stderr)
         return 2
     mode = "Preview only" if summary["preview"] else "Approved publication site"
-    print(f"{mode}: Android Workspace {summary['version']}; {summary['files']} download links, {summary['screenshots']} synthetic screenshots, {summary['live_platforms']} platform summaries")
+    evidence = "3 live platform checks outstanding" if summary["is_preview_release"] else f"{summary['live_platforms']} live platform summaries"
+    print(f"{mode}: Android Workspace {summary['version']}; {summary['files']} download links, {summary['screenshots']} synthetic screenshots, {evidence}")
     for change in summary["changes"]:
         print(f"[{change['category']}] {change['description']} ({change['source'].lower()})")
     print(f"Approved changes SHA-256: {summary['changes_sha256']}")

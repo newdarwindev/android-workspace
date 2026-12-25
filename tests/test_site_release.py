@@ -53,7 +53,7 @@ def make_release(root: Path, version: str = "1.0.0", revision: str | None = None
             for i, suffix in enumerate(suffixes)
         ],
         "screenshots": screenshots,
-        "live_tests": [
+        "live_tests": [] if "-preview." in version else [
             {"platform": "Linux XFCE", "scenario": "Launch and reconnect", "phones": 2, "passed": True},
             {"platform": "Bazzite Desktop", "scenario": "Touch and terminal panes", "phones": 2, "passed": True},
             {"platform": "Windows", "scenario": "Scale and reconnect", "phones": 2, "passed": True},
@@ -141,6 +141,80 @@ class SiteReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(site_release.ReleaseError, "must pass"):
                 site_release.validate_release(release_dir)
 
+    def test_preview_requires_exact_preview_version_and_no_live_test_records(self):
+        with tempfile.TemporaryDirectory() as temp:
+            release_dir = make_release(Path(temp) / "public", "1.0.0-preview.1")
+            release = site_release.validate_release(release_dir)
+            self.assertTrue(release["is_preview"])
+            self.assertEqual(release["live_tests"], [])
+            self.assertTrue(all("1.0.0-preview.1" in item["name"] for item in release["files"]))
+            manifest_path = release_dir / "release.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["live_tests"] = [{"platform": "Windows", "passed": True}]
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaisesRegex(site_release.ReleaseError, "preview releases must have an empty"):
+                site_release.validate_release(release_dir)
+            manifest["version"] = "1.0.0-beta.1"
+            manifest["files"] = [dict(item, name=item["name"].replace("1.0.0-preview.1", "1.0.0-beta.1")) for item in manifest["files"]]
+            manifest["live_tests"] = []
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaisesRegex(site_release.ReleaseError, "N.N.N or N.N.N-preview.N"):
+                site_release.validate_release(release_dir)
+
+    def test_public_preview_pages_are_explicit_and_prior_preview_survives_stable_release(self):
+        repo = Path(__file__).resolve().parents[1]
+        changes = [{"category": "Features", "description": "Add terminal controls", "source": "Direct commit"}]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            preview_dir = make_release(root / "preview-public", "1.0.0-preview.1")
+            notes = root / "preview-notes.md"
+            notes.write_text("## Highlights\n- Public preview installation guidance.\n", encoding="utf-8")
+            preview_site = root / "preview-site"
+            with patch.object(site_release, "_git_changes", return_value=changes):
+                site_release.build_site(preview_dir, preview_site, notes_file=notes, repo=repo, preview=True)
+
+            page = (preview_site / "releases" / "1.0.0-preview.1" / "index.html").read_text(encoding="utf-8")
+            self.assertIn("Public preview", page)
+            self.assertIn("Stable 1.0.0 is on hold", page)
+            self.assertIn("Live device checks remain outstanding", page)
+            self.assertIn("Outstanding live checks", page)
+            self.assertIn("Linux XFCE", page)
+            self.assertIn("Bazzite Desktop", page)
+            self.assertIn("Windows", page)
+            self.assertIn("Unsigned Windows installer", page)
+            self.assertIn("releases/download/v1.0.0-preview.1/android-workspace-1.0.0-preview.1-linux-x86_64.deb", page)
+            self.assertIn("Read install and migration notes", page)
+            self.assertNotIn("Passing workspace checks were recorded", page)
+            self.assertNotIn("Live device and workspace checks", page)
+            home = (preview_site / "index.html").read_text(encoding="utf-8")
+            self.assertIn("PUBLIC PREVIEW", home)
+            self.assertIn("Stable 1.0.0 is on hold", home)
+            self.assertIn("The Windows installer is unsigned", home)
+            self.assertIn('href="releases/1.0.0-preview.1/notes.md"', home)
+            archive = (preview_site / "archive" / "index.html").read_text(encoding="utf-8")
+            self.assertIn("Public preview", archive)
+            feed = (preview_site / "atom.xml").read_text(encoding="utf-8")
+            self.assertIn("live device checks are outstanding", feed)
+            preview_notes = (preview_site / "releases" / "1.0.0-preview.1" / "notes.md").read_text(encoding="utf-8")
+            self.assertIn("Live checks outstanding", preview_notes)
+            self.assertIn("The Windows installer is unsigned", preview_notes)
+            index = json.loads((preview_site / "releases.json").read_text(encoding="utf-8"))
+            self.assertTrue(index["releases"][0]["is_preview"])
+
+            stable_dir = make_release(root / "stable-public", "1.0.0")
+            stable_site = root / "stable-site"
+            stable_notes = root / "stable-notes.md"
+            stable_notes.write_text("## Migration\n- Keep a backup of per-user workspace settings.\n", encoding="utf-8")
+            with patch.object(site_release, "_git_changes", return_value=changes):
+                site_release.build_site(stable_dir, stable_site, previous_site=preview_site,
+                                        notes_file=stable_notes,
+                                        repo=repo, preview=True)
+            stable_index = json.loads((stable_site / "releases.json").read_text(encoding="utf-8"))
+            self.assertEqual([item["version"] for item in stable_index["releases"]],
+                             ["1.0.0", "1.0.0-preview.1"])
+            self.assertTrue((stable_site / "releases" / "1.0.0-preview.1" / "index.html").is_file())
+            self.assertIn("1.0.0-preview.1", (stable_site / "archive" / "index.html").read_text(encoding="utf-8"))
+
     def test_restricted_curated_notes_reject_html_and_links(self):
         with tempfile.TemporaryDirectory() as temp:
             notes = Path(temp) / "notes.md"
@@ -177,7 +251,7 @@ class SiteReleaseTests(unittest.TestCase):
             self.assertNotIn("Run all tests", page)
             self.assertNotIn("ExampleName", page)
             self.assertIn('src="gallery/workspace.png"', page)
-            self.assertIn("First release", page)
+            self.assertIn("Comparison unavailable", page)
             self.assertIn("Changed in this release", page)
             self.assertIn("Show 1 unchanged views", page)
             self.assertEqual(page.count("<figure class=\"gallery-figure"), site_release.EXPECTED_SCREENSHOTS)
@@ -257,6 +331,30 @@ class SiteReleaseTests(unittest.TestCase):
         self.assertEqual(site_release._change_counts(changes), {"Features": 2, "Fixes": 1})
         self.assertNotIn("ExampleName", json.dumps(changes))
         self.assertIn(site_release.FALLBACK_DESCRIPTIONS["Features"], json.dumps(changes))
+
+    def test_preview_version_sorting_and_changelog_tag_selection(self):
+        self.assertLess(site_release._version_key("1.0.0-preview.2"), site_release._version_key("1.0.0-preview.10"))
+        self.assertLess(site_release._version_key("1.0.0-preview.10"), site_release._version_key("1.0.0"))
+        revision = "a" * 40
+        log_text = f'{"b" * 40}\x1ffeat: Add terminal controls\x1f\x1e\n'
+        ranges = []
+
+        def fake_run(args, **kwargs):
+            if args[1] == "rev-parse":
+                return subprocess.CompletedProcess(args, 0, revision + "\n", "")
+            if args[1] == "merge-base":
+                return subprocess.CompletedProcess(args, 0, "", "")
+            if args[1] == "tag":
+                return subprocess.CompletedProcess(args, 0, "v1.0.0-preview.1\nv1.0.0\nv1.0.1-preview.1\n", "")
+            if args[1] == "log":
+                ranges.append(args[-1])
+                return subprocess.CompletedProcess(args, 0, log_text, "")
+            raise AssertionError(f"unexpected Git command: {args[1]}")
+
+        with patch.object(site_release.subprocess, "run", side_effect=fake_run):
+            changes = site_release._git_changes(Path("."), revision, "1.0.0-preview.2")
+        self.assertEqual(ranges, [f"v1.0.0-preview.1..{revision}"])
+        self.assertEqual(changes[0]["description"], "Add terminal controls")
 
     def test_publication_requires_matching_digest_but_preview_prints_review_digest(self):
         repo = Path(__file__).resolve().parents[1]
