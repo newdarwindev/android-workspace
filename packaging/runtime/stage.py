@@ -167,12 +167,31 @@ def install_python(target: str, cache: Path, python_dir: Path) -> None:
     pth.write_text("python312.zip\n.\n../app\nLib/site-packages\nimport site\n", encoding="utf-8")
 
 
+def verify_sources(source: Path, staged: Path) -> None:
+    scripts = sorted(p.relative_to(source) for p in source.rglob("*.py")
+                     if "tests" not in p.relative_to(source).parts and not p.name.startswith("test_"))
+    copied = sorted(p.relative_to(staged) for p in staged.rglob("*.py"))
+    if not scripts or scripts != copied:
+        raise ValueError("Staged Python source inventory is incomplete")
+    for relative in scripts:
+        original = source / relative
+        duplicate = staged / relative
+        if original.is_symlink() or duplicate.is_symlink() or sha256(original) != sha256(duplicate):
+            raise ValueError("Staged Python source differs from the checkout")
+        try:
+            compile(duplicate.read_bytes(), str(relative), "exec")
+        except (ValueError, SyntaxError) as err:
+            raise ValueError("Invalid Python source in " + str(relative)) from err
+
+
 def stage_source(payload: Path) -> None:
     app = payload / "app"
     app.mkdir(parents=True)
     source_ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "tests", "test_*")
     shutil.copytree(ROOT / "src" / "desktop", app / "desktop", ignore=source_ignore)
-    shutil.copytree(ROOT / "src" / "android_workspace", app / "android_workspace", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    shutil.copytree(ROOT / "src" / "android_workspace", app / "android_workspace", ignore=source_ignore)
+    for package in ("desktop", "android_workspace"):
+        verify_sources(ROOT / "src" / package, app / package)
 
 
 def copy_helpers(payload: Path, helper_dir: Path, server: Path) -> None:

@@ -23,6 +23,11 @@ def dimensions(text):
 def app_instance(*, offline=False, scale=1):
     if offline:
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        if os.name == "nt" and "WINDIR" in os.environ:
+            # Windows' offscreen plugin has no native font database of its own.
+            fonts = Path(os.environ["WINDIR"]) / "Fonts"
+            if fonts.is_dir():
+                os.environ["QT_QPA_FONTDIR"] = str(fonts)
         os.environ["QT_SCALE_FACTOR"] = str(scale)
         os.environ["QT_SCREEN_SCALE_FACTORS"] = "1"
         os.environ.pop("QT_AUTO_SCREEN_SCALE_FACTOR", None)

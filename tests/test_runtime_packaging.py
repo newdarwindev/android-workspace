@@ -39,6 +39,25 @@ class RuntimePackagingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 stage.extract_wheel(wheel, tmp / "site")
 
+    def test_reject_incomplete_snapshot_even_before_packaging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, staged = root / "source", root / "app"
+            source.mkdir()
+            staged.mkdir()
+            for directory in (source, staged):
+                (directory / "terminal.py").write_text("if True:\n    ")
+            with self.assertRaisesRegex(ValueError, "Invalid Python source"):
+                stage.verify_sources(source, staged)
+            (source / "terminal.py").write_text("if True:\n    pass\n")
+            with self.assertRaisesRegex(ValueError, "differs"):
+                stage.verify_sources(source, staged)
+            (staged / "terminal.py").unlink()
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                stage.verify_sources(source, staged)
+            (staged / "terminal.py").write_text("if True:\n    pass\n")
+            stage.verify_sources(source, staged)
+
     def test_linux_launcher_uses_relative_runtime_and_passes_arguments(self):
         with tempfile.TemporaryDirectory() as tmp:
             payload = Path(tmp)
