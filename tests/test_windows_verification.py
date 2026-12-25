@@ -86,6 +86,7 @@ class WindowsVerificationContractTests(unittest.TestCase):
         self.assertIn("fresh-per-user-install", VERIFY)
         self.assertIn("/VERIFY-FRESH", VERIFY)
         self.assertIn("/D=' + $installDirectory", VERIFY)
+        self.assertNotIn('/D="', VERIFY)
         self.assertIn("-RawArguments", VERIFY)
         self.assertIn("ConvertTo-QuotedArgument", VERIFY)
         self.assertIn('Var VerifyFresh', INSTALLER)
@@ -103,6 +104,10 @@ class WindowsVerificationContractTests(unittest.TestCase):
     def test_status_report_is_sanitized_and_readme_describes_operator_contract(self):
         self.assertIn("failure_code = $null", VERIFY)
         self.assertIn("Write-StatusReport", VERIFY)
+        self.assertIn("generated_utc = [DateTime]::UtcNow.ToString('o')", VERIFY)
+        self.assertIn("$script:Report.generated_utc = [DateTime]::UtcNow.ToString('o')", VERIFY)
+        self.assertIn("if ($InstallPerUser)", VERIFY)
+        self.assertIn("$script:Report.checks.per_user_install = 'passed'", VERIFY)
         self.assertIn("contains no local paths", README.lower())
         self.assertIn("portable-only", README.lower())
         self.assertIn("-InstallPerUser", README)

@@ -20,6 +20,7 @@ $script:FailureCode = 'verification_failed'
 $script:Report = [ordered]@{
     schema_version = 1
     status = 'running'
+    generated_utc = [DateTime]::UtcNow.ToString('o')
     version = $null
     revision = $null
     platform = 'windows'
@@ -574,8 +575,9 @@ function Invoke-PerUserInstallerCheck {
     if (Test-Path -LiteralPath $installDirectory) {
         Stop-Verification 'install_directory_not_fresh'
     }
+    if ($installDirectory.Contains('"')) { Stop-Verification 'install_directory_invalid' }
+    # NSIS requires an unquoted /D= value at the end, including paths with spaces.
     $raw = '/S /VERIFY-FRESH /D=' + $installDirectory
-    if ($raw.Contains('"')) { Stop-Verification 'install_directory_invalid' }
     if ((Invoke-ProcessCheck $InstallerPath @($raw) $TestRoot $SandboxDirectory -RawArguments) -ne 0) {
         Stop-Verification 'installer_exit_failed'
     }
@@ -609,6 +611,7 @@ function Invoke-PerUserInstallerCheck {
 function Write-StatusReport {
     param([string]$Path)
     if ([string]::IsNullOrWhiteSpace($Path)) { return }
+    $script:Report.generated_utc = [DateTime]::UtcNow.ToString('o')
     $json = $script:Report | ConvertTo-Json -Depth 8
     [System.IO.File]::WriteAllText($Path, $json + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
 }
