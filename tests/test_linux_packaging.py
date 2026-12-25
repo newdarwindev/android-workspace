@@ -1,4 +1,5 @@
 import importlib.util
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -187,6 +188,27 @@ class LinuxPackagingTests(unittest.TestCase):
                              .read(), b"runtime")
             self.assertEqual(tf.extractfile(by_name["usr/lib/android-workspace/helpers/scrcpy-server"])
                              .read(), b"server")
+
+    def test_deb_runtime_paths_longer_than_tar_name_field(self):
+        # Plugin paths trigger extended headers even when a minimal payload fits.
+        relative = Path("lib") / ("plugin-" + "a" * 84) / ("decoder-" + "b" * 105 + ".so")
+        runtime = self.payload / relative
+        runtime.parent.mkdir(parents=True)
+        runtime.write_bytes(b"test runtime")
+        linux_package.build(type("Args", (), {"version": "1.0.0-preview.2", "payload": self.payload,
+                                               "output": self.output, "only": "deb"})())
+        package = self.output / "android-workspace-1.0.0-preview.2-linux-x86_64.deb"
+        installed = Path("usr/lib/android-workspace") / relative
+        with tarfile.open(fileobj=io.BytesIO(self.ar_members(package)["data.tar.gz"]),
+                          mode="r:gz") as archive:
+            self.assertGreater(len(installed.parent.as_posix()), 100)
+            self.assertFalse(any(record.pax_headers for record in archive))
+            self.assertEqual(archive.extractfile(installed.as_posix()).read(), runtime.read_bytes())
+        if all(shutil.which(tool) for tool in ("dpkg", "dpkg-deb", "dpkg-query")):
+            from ci.candidate import unpack_debian
+            destination = self.base / "new-install"
+            unpack_debian(package, destination, "1.0.0-preview.2")
+            self.assertEqual((destination / installed).read_bytes(), runtime.read_bytes())
 
     def test_deb_directory_builder_rejects_unsafe_member_paths(self):
         for name in ("/usr/lib/android-workspace/file", "usr/lib/../etc/passwd",

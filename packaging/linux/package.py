@@ -98,10 +98,10 @@ def add_tar_file(tf, source, arcname, mode=None):
         tf.addfile(info, stream)
 
 
-def write_tar(output, entries):
+def write_tar(output, entries, *, archive_format=tarfile.PAX_FORMAT):
     with output.open("wb") as raw:
         with gzip.GzipFile(fileobj=raw, mode="wb", filename="", mtime=0, compresslevel=9) as zipped:
-            with tarfile.open(fileobj=zipped, mode="w|", format=tarfile.PAX_FORMAT) as archive:
+            with tarfile.open(fileobj=zipped, mode="w|", format=archive_format) as archive:
                 for source, name, mode in entries:
                     if source is None:
                         info = tarfile.TarInfo(name)
@@ -263,9 +263,10 @@ def make_deb(root, payload, files, version, destination):
             "Depends: adb, avahi-utils, libnotify-bin, network-manager, openssh-client, python3, python3-gi, gir1.2-gtk-3.0, gir1.2-vte-2.91, python3-xlib, scrcpy, systemd, tmux, xdotool, xfce4-session, xfconf, xfwm4\n"
             "Description: Android device workspace dashboard\n Dashboard, mirrors and terminal sessions for Android devices.\n", encoding="utf-8")
         control_tar = Path(td) / "control.tar.gz"
-        write_tar(control_tar, [(control / "control", "./control", 0o644)])
+        # dpkg accepts GNU long names but rejects PAX extended headers for long paths.
+        write_tar(control_tar, [(control / "control", "./control", 0o644)], archive_format=tarfile.GNU_FORMAT)
         data_tar = Path(td) / "data.tar.gz"
-        write_tar(data_tar, deb_data_entries(entries))
+        write_tar(data_tar, deb_data_entries(entries), archive_format=tarfile.GNU_FORMAT)
         debian_binary = Path(td) / "debian-binary"
         debian_binary.write_text("2.0\n", encoding="ascii")
         # Debian ar members use fixed-width headers and newline padding for odd sizes.
