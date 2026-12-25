@@ -15,6 +15,7 @@ from gi.repository import Gtk
 import console
 import dashboard
 import registry
+registry.ICONS = ['🌻', '🪐', '🎈', '🐬']
 import screen
 import workspaces
 from dashboard import App
@@ -139,9 +140,9 @@ def check(phones, label, stage):
         capture(names[stage])
 
 
-a = Phone("demo-pixel-8", "device", "101", "9-1", "Pixel 8")
-b = Phone("demo-galaxy-s24", "device", "102", "9-2", "Galaxy S24")
-c = Phone("demo-oneplus-12", "device", "103", "9-3", "OnePlus 12")
+a = Phone("demo-pixel-3a", "device", "101", "9-1", "Pixel 3a")
+b = Phone("demo-galaxy-s21", "device", "102", "9-2", "Galaxy S21")
+c = Phone("demo-moto-g-5g", "device", "103", "9-3", "Moto g 5G")
 u = Phone("demo-unknown", "unauthorized", "104", "9-4", "Android")
 try:
     check([], "📴", 0)
@@ -150,12 +151,12 @@ try:
     capture("idle-waiting")
     d.go(0)
     pump(.25)
-    check([a], "🦊", 1)
+    check([a], "🌻", 1)
     d.go(2)
     pump(1.0)
     capture("one-phone")
     first = (app.panels[a].child, app.panels[a].mirror.window)
-    check([b, a], "🦊 🐼", 2)
+    check([b, a], "🌻 🪐", 2)
     assert first == (app.panels[a].child, app.panels[a].mirror.window)
     # Exercise the real pause control and make its state visible in the gallery.
     panel = app.panels[a]
@@ -177,7 +178,7 @@ try:
     capture("system-pane-selected")
     dashboard_module.pane_states = lambda: {}
     second = (app.panels[b].child, app.panels[b].mirror.window)
-    check([b, a, c, u], "🦊 🐼 🐸", 3)
+    check([b, a, c, u], "🌻 🪐 🎈", 3)
     from arrange import cells
     # Emulate the SDL client swapping dimensions and losing pixels at
     # each step. Neither the next target nor the terminal depends on it.
@@ -233,29 +234,29 @@ try:
     assert before=={p:(cc.xid,cc.child) for p,cc in app.panels.items()}
     assert all(cc.mirror.window for cc in app.panels.values())
     second=(app.panels[b].child, app.panels[b].mirror.window)
-    wi = Phone("demo-pixel-8", "device", "301", "192.0.2.7:45222", "Pixel 8", "192.0.2.7:45222")
+    wi = Phone("demo-pixel-3a", "device", "301", "192.0.2.7:45222", "Pixel 3a", "192.0.2.7:45222")
     original_window = app.panels[a].xid
-    dashboard.enrolled = lambda: {"demo-pixel-8"}
+    dashboard.enrolled = lambda: {"demo-pixel-3a"}
     fixture[:] = [b,c]
     app.next_scan=0
     pump(.55)
     assert app.panels[a].mirror.waiting
     assert app.panels[a].child == first[0]
     assert app.panels[a].xid == original_window
-    check([b, wi, c], "🦊 🐼 🐸", 8)
+    check([b, wi, c], "🌻 🪐 🎈", 8)
     assert app.panels[wi].xid == original_window
     assert app.panels[wi].child == first[0]
     assert app.panels[wi].mirror.phone.selector == wi.wireless_target
     assert app.panels[b].child == second[0]
-    check([a, c, b], "🦊 🐼 🐸", 9)
+    check([a, c, b], "🌻 🪐 🎈", 9)
     assert app.panels[a].child == first[0] and app.panels[a].xid == original_window
-    assert app.panels[a].mirror.phone.selector == "demo-pixel-8"
+    assert app.panels[a].mirror.phone.selector == "demo-pixel-3a"
     dashboard.enrolled = lambda: set()
-    check([b], "🐼", 4)
+    check([b], "🪐", 4)
     assert second == (app.panels[b].child, app.panels[b].mirror.window)
     check([u], "📴", 5)
-    anew = Phone("demo-pixel-8", "device", "241", "8-5", "Pixel 8")
-    check([b, anew], "🦊 🐼", 6)
+    anew = Phone("demo-pixel-3a", "device", "241", "8-5", "Pixel 3a")
+    check([b, anew], "🌻 🪐", 6)
     check([], "📴", 7)
     assert len(app.table) == 3
     print(

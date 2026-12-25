@@ -4,9 +4,9 @@ import sys
 
 
 MODELS = {
-    "pixel-8": "Pixel 8",
-    "galaxy-s24": "Galaxy S24",
-    "oneplus-12": "OnePlus 12",
+    "pixel-3a": "Pixel 3a",
+    "galaxy-s21": "Galaxy S21",
+    "moto-g-5g": "Moto g 5G",
 }
 session = sys.argv[1] if len(sys.argv) > 1 else "demo-phone"
 model = MODELS.get(session, "Demo phone")

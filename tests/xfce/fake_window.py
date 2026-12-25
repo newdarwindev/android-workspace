@@ -15,7 +15,7 @@ from Xlib import Xatom, display
 
 values = dict(arg.split("=", 1) for arg in sys.argv[1:] if "=" in arg)
 title = values["--window-title"]
-model = next((name for name in ("Pixel 8", "Galaxy S24", "OnePlus 12") if name in title), "Demo phone")
+model = next((name for name in ("Pixel 3a", "Galaxy S21", "Moto g 5G") if name in title), "Demo phone")
 width = int(values["--window-width"])
 height = round(width / 0.45)
 

@@ -42,8 +42,17 @@ def collect(cache: Path, helpers: Path):
         if not license_file.is_file() or license_file.is_symlink():
             raise ValueError("Missing module license")
         shutil.copyfile(license_file, out / "usbssh" / (name.replace("/", "-") + "-LICENSE.txt"))
-    if selected != declared:
-        raise ValueError("Update the component notice before building")
+    # Double-check indirect parts of the graph that the build host alone may omit.
+    # For example x/sys is selected on some Android architectures but not linux/amd64.
+    cache_root = Path(go("env", "GOMODCACHE")).resolve()
+    for name, version in sorted(declared - selected):
+        if not re.fullmatch("[a-z0-9./-]+", name) or ".." in name:
+            raise ValueError("Unsupported Go module path")
+        folder = (cache_root / (name + "@" + version)).resolve(strict=True)
+        if cache_root not in folder.parents or (folder / "LICENSE").is_symlink():
+            raise ValueError("Unexpected Go cache layout")
+        shutil.copyfile(folder / "LICENSE", out / "usbssh" / (name.replace("/", "-") + "-LICENSE.txt"))
+        selected.add((name, version))
     (out / "usbssh/versions.txt").write_text("\n".join(
         [go("version"), *(a + " " + b for a, b in sorted(selected))]) + "\n")
 
