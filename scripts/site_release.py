@@ -48,6 +48,8 @@ add adjust assemble build change create fix improve introduce make move package 
 android workspace ssh adb usb wifi xfce gnome linux windows bazzite kali flatpak debian python gtk vte tmux x11 github pages ffmpeg scrcpy hid logcat rdp shift-click sha256 json png atom
 version versioned download downloads page pages synthetic visual changelog package packages runtime runtimes native installer installers portable archive archives
 stable outstanding unsigned checks preview previews formats beta content during promote promotion public record report
+parent directories clean homepage updates separate protected tag display screenshot labels gallery link isolate published
+pass silent switch when verifying correction first notice
 annotated architecture bind candidate captures check clients collect colors commits comparisons copies count decoders diagnostics
 directory disposable embed evidence existing export fictional file final finish five fixtures fonts fresh gate handle hold
 icon icons identities import include incompatible incomplete inputs inside installation installed installs integrity job keys
@@ -622,10 +624,35 @@ def _release_page(release: dict, notes: dict[str, list[str]], changes: list[dict
 <footer class="site-footer wrap"><a class="brand" href="../../"><span class="brand-mark" aria-hidden="true">A</span><span>Android <b>Workspace</b></span></a><p>Thoughtful tools for working across Android screens.</p><div class="footer-links"><a href="../../atom.xml">Atom updates</a><a href="{REPO_URL}">Project on GitHub ↗</a></div><small>{_h(_short_date(date))}</small></footer></body></html>'''
 
 
+def _add_debian_notice(folder: Path) -> None:
+    """Keep the original record while warning visitors about the superseded Debian build."""
+    index = folder / "index.html"
+    notes = folder / "notes.md"
+    for path in (index, notes):
+        if not path.is_file() or path.is_symlink():
+            _fail("incomplete preview archive")
+    marker = 'id="debian-install-notice"'
+    html = index.read_text(encoding="utf-8")
+    message = ("Skip the Debian package in preview.1. It omits required directories and can fail "
+               "on a clean install. Use preview.2 or a later version for Debian.")
+    if marker not in html:
+        location = '<main id="main" class="subpage wrap">'
+        if location not in html:
+            _fail("the old preview has an unexpected page layout")
+        notice = (f'<aside {marker} class="preview-status" role="note"><h2>Debian installation notice</h2>'
+                  f'<p>{message}</p><a href="../../#download">Get the current download</a></aside>')
+        index.write_text(html.replace(location, location + notice, 1), encoding="utf-8")
+    original = notes.read_text(encoding="utf-8")
+    if not original.startswith("> [!WARNING]"):
+        notes.write_text(f"> [!WARNING]\n> {message}\n\n" + original, encoding="utf-8")
+
+
 def _archive_page(releases: list[dict]) -> str:
     row_parts = []
     for item in releases:
         preview_tag = '<span class="preview-tag">Public preview</span>' if _is_preview(item["version"]) else ""
+        if item["version"] == "1.0.0-preview.1":
+            preview_tag += ' <span class="preview-tag">Debian installation notice</span>'
         row_parts.append(f'<li><time datetime="{_h(item["date"])}">{_h(item["date"])}</time><strong>Android Workspace {_h(item["version"])} {preview_tag}</strong><a href="../releases/{_h(item["version"])}/">Release notes ↗</a></li>')
     rows = "".join(row_parts)
     return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Previous versions — Android Workspace</title><link rel="stylesheet" href="../assets/site.css"></head><body><a class="skip-link" href="#main">Skip to content</a><header class="site-header wrap"><a class="brand" href="../"><span class="brand-mark" aria-hidden="true">A</span><span>Android <b>Workspace</b></span></a><nav aria-label="Main navigation"><a href="../#download">Download</a><a href="../atom.xml">Atom feed</a><a class="repo-link" href="{REPO_URL}">GitHub ↗</a></nav></header><main id="main" class="subpage archive-page wrap"><p class="subpage-kicker">Release archive</p><h1>Previous<br><em>versions.</em></h1><p class="sublede">Permanent notes and downloads for every published version.</p><h2>All releases</h2><ol class="archive-list">{rows or '<li><strong>The first release page will appear here after publication.</strong></li>'}</ol><a class="back-link" href="../">← Back to the release journal</a></main><footer class="site-footer wrap"><a class="brand" href="../"><span class="brand-mark" aria-hidden="true">A</span><span>Android <b>Workspace</b></span></a><p>Thoughtful tools for working across Android screens.</p><div class="footer-links"><a href="../atom.xml">Atom updates</a><a href="{REPO_URL}">Project on GitHub ↗</a></div><small>Android Workspace</small></footer></body></html>'''
@@ -822,6 +849,8 @@ def build_site(
                 _fail("previous release destination may not be a symlink")
             if source.is_dir() and not source.is_symlink() and version != release["version"] and not target.exists():
                 shutil.copytree(source, target, symlinks=False)
+                if version == "1.0.0-preview.1":
+                    _add_debian_notice(target)
 
     version_dir = output / "releases" / release["version"]
     _ensure_output_dir(version_dir, output)

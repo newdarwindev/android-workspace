@@ -240,7 +240,15 @@ class SiteReleaseTests(unittest.TestCase):
             stable_index = json.loads((stable_site / "releases.json").read_text(encoding="utf-8"))
             self.assertEqual([item["version"] for item in stable_index["releases"]],
                              ["1.0.0", "1.0.0-preview.1"])
-            self.assertTrue((stable_site / "releases" / "1.0.0-preview.1" / "index.html").is_file())
+            prior = stable_site / "releases" / "1.0.0-preview.1"
+            site_release._add_debian_notice(prior)
+            prior_html = (prior / "index.html").read_text(encoding="utf-8")
+            self.assertEqual(prior_html.count('id="debian-install-notice"'), 1)
+            self.assertIn("Skip the Debian package", prior_html)
+            self.assertEqual((prior / "notes.md").read_text().count("> [!WARNING]"), 1)
+            self.assertNotIn("Skip the Debian package", page)
+            self.assertNotIn("Skip the Debian package", (stable_site / "index.html").read_text())
+            self.assertIn("Debian installation notice", (stable_site / "archive/index.html").read_text())
             self.assertIn("1.0.0-preview.1", (stable_site / "archive" / "index.html").read_text(encoding="utf-8"))
 
     def test_restricted_curated_notes_reject_html_and_links(self):
