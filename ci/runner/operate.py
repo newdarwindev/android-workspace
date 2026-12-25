@@ -15,6 +15,7 @@ from pathlib import Path
 
 from ci import contracts as c
 from ci.contracts import require
+from ci.runner import capacity
 
 BASE = "repos/" + c.REPOSITORY
 WORKFLOW = ".github/workflows/release.yml"
@@ -170,6 +171,7 @@ def main():
     require(IMAGE.fullmatch(args.image), "Supply the exact isolated image digest")
     require(args.mode == "candidate" or args.run, "Expected a protected tag workflow run")
     owner_preflight(args.mode, args.version, args.revision)
+    capacity.check(starting=True)
     number = args.run or dispatch(args.version)
     job = queued_run(number, args.mode, args.version, args.revision)
     print("Starting disposable job", job, flush=True)

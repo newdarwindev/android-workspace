@@ -4,6 +4,8 @@ Only the repository owner can authorize a release. Review external changes befor
 
 ## Build and test
 
+The Linux operator checks for 3 GiB of available memory and low memory pressure before dispatch. The worker is limited to 1536 MiB and the relay to 160 MiB, with no additional swap. The supervisor stops this job if available memory falls below 1280 MiB or sustained memory stalls reach 8% over ten seconds. Wait for the host to recover before retrying. Discard any partial output.
+
 1. Set the version in `src/desktop/__init__.py` and write `docs/releases/VERSION.md`. Use a numeric stable version or append `-preview.N` for an evaluation build. Review the history for private details.
 2. Use the reviewed build host checkout and an immutable image prepared from `ci/runner/`. Run `python3 -B -m ci.runner.operate candidate --version VERSION --revision COMMIT --image IMAGE_DIGEST`. The operator checks the owner and branch, dispatches the workflow and registers a runner for that job attempt only.
 3. Confirm the candidate job passed. Preserve its exact `candidate/assets` and `candidate/synthetic` directories from the job output. Verify all entries in `SHA256SUMS`. A failure in any format blocks publication.

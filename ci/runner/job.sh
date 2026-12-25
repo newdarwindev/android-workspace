@@ -14,13 +14,11 @@ if [[ $mode = publish || $mode = pages ]]; then
 else
     [[ $# = 3 ]]
 fi
-docker_cmd() {
-    if [[ -w /var/run/docker.sock ]]; then
-        docker "$@"
-    else
-        sudo -n docker "$@"
-    fi
-}
+engine=(docker)
+if [[ ! -w /var/run/docker.sock ]]; then
+    engine=(sudo -n docker)
+fi
+docker_cmd() { "${engine[@]}" "$@"; }
 [[ $(docker_cmd image inspect --format '{{.Id}}' "$image") = "$image" ]]
 nonce=$(python3 -c 'import secrets;print(secrets.token_hex(8))')
 relay=aw-relay-$job-$nonce
@@ -65,7 +63,7 @@ docker_cmd volume create --label "$owner" --label "aw.job=$job" "$network" >/dev
 isolate=(--user 1001:1001 --cap-drop ALL --security-opt no-new-privileges --label "$owner"
     --tmpfs /sys/devices:ro,nosuid,nodev,noexec,size=4k --tmpfs /sys/bus:ro,nosuid,nodev,noexec,size=4k --init)
 docker_cmd run -d --rm --name "$relay" --read-only --network bridge \
-    --memory=160m --pids-limit=48 --cpus=1 "${isolate[@]}" \
+    --memory=160m --memory-swap=160m --pids-limit=48 --cpus=1 "${isolate[@]}" \
     --mount "type=volume,source=$network,target=/run/aw-egress" \
     --entrypoint python3 "$image" -B /opt/aw/relay.py --relay >/dev/null
 for attempt in {1..50}; do
@@ -75,8 +73,10 @@ for attempt in {1..50}; do
     sleep 0.2
 done
 docker_cmd exec "$relay" test -S /run/aw-egress/github.sock
-docker_cmd run -i --rm --name "$runner" --network none --log-driver none \
-    --memory=6g --pids-limit=512 --cpus=4 "${isolate[@]}" "${extra[@]}" \
+# The host supervisor exits on memory pressure. The EXIT trap then removes
+# this job's worker and relay before an incomplete export can be used.
+python3 -B "$(dirname "$0")/capacity.py" "${engine[@]}" run -i --rm --name "$runner" --network none --log-driver none \
+    --memory=1536m --memory-swap=1536m --pids-limit=512 --cpus=3 "${isolate[@]}" "${extra[@]}" \
     --mount "type=volume,source=$network,target=/run/aw-egress,readonly" \
     --entrypoint bash "$image" /opt/aw/start.sh "${start[@]}"
 keep=yes
