@@ -130,6 +130,38 @@ def dispatch(version):
     return number
 
 
+def find_runner(identifier):
+    """Find one disposable registration, including on paginated installations."""
+    page = 1
+    while True:
+        batch = api(f"{BASE}/actions/runners?per_page=100&page={page}")
+        for item in batch["runners"]:
+            if item.get("id") == identifier:
+                return item
+        if page * 100 >= batch.get("total_count", len(batch["runners"])):
+            return None
+        require(page < 100, "Too many runners for a bounded cleanup check")
+        page += 1
+
+
+def retire_runner(identifier, name, job):
+    """Allow reporting delays after local shutdown. Never remove an active worker."""
+    for attempt in range(7):
+        item = find_runner(identifier)
+        if item is None:
+            return
+        require(item.get("name") == name and item.get("ephemeral", True) is True
+                and "aw-" + job in {label["name"] for label in item.get("labels", [])},
+                "Runner identity changed during cleanup")
+        if item.get("busy") is False:
+            api(f"{BASE}/actions/runners/{identifier}", method="DELETE")
+            return
+        if attempt < 6:
+            time.sleep(5)
+    print(f"Job {job} runner {identifier} is still busy. Check the run and worker before retrying.",
+          flush=True)
+
+
 def supervise(mode, job, revision, image):
     require(IMAGE.fullmatch(image), "Pass the exact reviewed image digest")
     runner_name = "aw-" + secrets.token_hex(8)
@@ -139,11 +171,15 @@ def supervise(mode, job, revision, image):
         roller.append(revision)
     request = {"name": runner_name, "runner_group_id": 1, "labels": labels(job), "work_folder": "_work"}
     ready = api(BASE + "/actions/runners/generate-jitconfig", request)
-    runner = ready["runner"]
+    identifier = None
     try:
+        runner = ready.get("runner")
+        require(isinstance(runner, dict) and type(runner.get("id")) is int and runner["id"] > 0
+                and runner.get("name") == runner_name, "Unconfirmed disposable runner registration")
+        identifier = runner["id"]
         # The JIT endpoint has one-job semantics. Some versions omit the optional
         # ephemeral field, so check it when present and require the exact job label.
-        require(runner["name"] == runner_name and runner.get("ephemeral", True) is True
+        require(runner.get("ephemeral", True) is True
                 and "aw-" + job in {item["name"] for item in runner["labels"]},
                 "A disposable one-job runner is required")
         config = ready.pop("encoded_jit_config")
@@ -153,11 +189,8 @@ def supervise(mode, job, revision, image):
                        input=config.encode("ascii") + b"\n", stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, check=True)
     finally:
-        # Ephemeral runners normally unregister themselves when their one job exits.
-        current = api(BASE + "/actions/runners?per_page=100")["runners"]
-        for item in current:
-            if item["id"] == runner["id"] and item["name"] == runner_name and not item["busy"]:
-                api(BASE + "/actions/runners/" + str(item["id"]), method="DELETE")
+        if identifier is not None:
+            retire_runner(identifier, runner_name, job)
 
 
 def main():

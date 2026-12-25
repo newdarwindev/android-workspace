@@ -33,6 +33,13 @@ keep=no
 made_output=no
 cleanup() {
     docker_cmd rm -f "$runner" "$relay" >/dev/null 2>&1 || true
+    # An auto-removed worker can already be absent. Verify both exact names
+    # before treating cleanup as successful or removing the input channel.
+    local remaining
+    if ! remaining=$(docker_cmd ps -aq --filter "name=^/($runner|$relay)$") || [[ -n $remaining ]]; then
+        echo 'Could not confirm removal of the isolated job containers' >&2
+        exit 1
+    fi
     docker_cmd volume rm "$network" >/dev/null 2>&1 || true
     if [[ $made_output = yes && $keep != yes ]]; then
         docker_cmd volume rm "$output" >/dev/null 2>&1 || true

@@ -78,6 +78,50 @@ class JobAuthorization(unittest.TestCase):
         self.assertNotIn("ci.candidate", workflow.split("\n  publish:\n")[1])
         self.assertIn(operate.WORKFLOW.removeprefix(".github/"), (c.ROOT / "AGENTS.md").read_text())
 
+    def test_offline_runner_is_removed_only_after_it_is_idle(self):
+        busy = {"id": 10, "name": "aw-1234", "labels": [{"name": "aw-32-1"}], "busy": True}
+        responses = [{"runners": [busy]}, {"runners": [dict(busy, busy=False)]}, {}]
+        with patch.object(operate, "api", side_effect=responses) as api, patch.object(operate.time, "sleep") as wait:
+            operate.retire_runner(10, "aw-1234", "32-1")
+        wait.assert_called_once_with(5)
+        self.assertEqual(api.call_args.args[0], operate.BASE + "/actions/runners/10")
+        self.assertEqual(api.call_args.kwargs["method"], "DELETE")
+
+    def test_busy_unknown_and_disappeared_runner_are_left_alone(self):
+        busy = {"id": 10, "name": "aw-1234", "labels": [{"name": "aw-32-1"}], "busy": True}
+        with patch.object(operate, "api", return_value={"runners": [busy]}) as api, \
+                patch.object(operate.time, "sleep") as wait, patch("builtins.print") as warning:
+            operate.retire_runner(10, "aw-1234", "32-1")
+        self.assertEqual(wait.call_count, 6)
+        self.assertEqual(api.call_count, 7)
+        self.assertFalse(any(c.kwargs.get("method") for c in api.call_args_list))
+        self.assertIn("32-1", warning.call_args.args[0])
+        with patch.object(operate, "api", return_value={"runners": []}) as api:
+            operate.retire_runner(10, "aw-1234", "32-1")
+        self.assertEqual(api.call_count, 1)
+        for change in ({"name": "unrelated"}, {"ephemeral": False}, {"labels": []}):
+            updated = dict(busy, busy=False, **change)
+            with patch.object(operate, "api", return_value={"runners": [updated]}) as api, \
+                    self.assertRaisesRegex(ValueError, "identity changed"):
+                operate.retire_runner(10, "aw-1234", "32-1")
+            self.assertEqual(api.call_count, 1)
+
+    def test_cleanup_checks_the_exact_registration_on_later_pages(self):
+        entries = [{"runners": [{"id": n} for n in range(1, 101)], "total_count": 101},
+                   {"runners": [{"id": 101}], "total_count": 101}]
+        with patch.object(operate, "api", side_effect=entries) as api:
+            self.assertEqual(operate.find_runner(101), {"id": 101})
+        self.assertIn("page=2", api.call_args.args[0])
+
+    def test_malformed_registration_never_starts_a_worker(self):
+        for response in ({}, {"runner": {"id": 1, "name": "other"}}):
+            with patch.object(operate, "api", return_value=response) as api, \
+                    patch.object(operate.subprocess, "run") as start, \
+                    self.assertRaisesRegex(ValueError, "Unconfirmed"):
+                operate.supervise("candidate", "32-1", "a" * 40, "sha256:" + "0" * 64)
+            start.assert_not_called()
+            self.assertEqual(api.call_count, 1)
+
     def test_runner_configuration_is_piped_and_deregistered_after_failure(self):
         image = "sha256:" + "0" * 64
         runner = {"id": 10, "name": "aw-1234", "labels": [{"name": "aw-32-1"}], "busy": False}
