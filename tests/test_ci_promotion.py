@@ -36,6 +36,14 @@ class JobAuthorization(unittest.TestCase):
             with patch.object(operate, "api", side_effect=[dispatch(), {"jobs": queued}]), self.assertRaises(ValueError):
                 operate.queued_run(32, "candidate", "1.0.0", "a" * 40)
 
+    def test_partial_dispatch_response_is_never_registered(self):
+        job = {"labels": operate.labels("32-1"), "status": "queued", "name": "candidate",
+               "head_sha": "a" * 40, "run_id": 32}
+        replies = [dict(dispatch(), display_title=""), dispatch(), {"jobs": [job]}]
+        with patch.object(operate, "api", side_effect=replies), patch.object(operate.time, "sleep") as pause:
+            self.assertEqual(operate.queued_run(32, "candidate", "1.0.0", "a" * 40), "32-1")
+        pause.assert_called_once()
+
     def test_only_expected_triggers_and_pinned_actions(self):
         workflow = (c.ROOT / operate.WORKFLOW).read_text()
         for disallowed in ("pull_request", "issue_comment", "workflow_call", "schedule:", "branches:"):

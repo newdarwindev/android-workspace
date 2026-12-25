@@ -64,8 +64,14 @@ def labels(job):
 
 def queued_run(number, mode, version, revision):
     path = f"{BASE}/actions/runs/{number}"
-    for _ in range(36):
+    for attempt in range(36):
         run = api(path)
+        # Immediately after dispatch GitHub can return a placeholder display title.
+        # Never request a JIT configuration until the run and job agree.
+        expected = ("Candidate " if mode == "candidate" else "Publish v") + version
+        if attempt < 5 and run.get("display_title") != expected:
+            time.sleep(3)
+            continue
         job = validate_run(run, mode, version, revision)
         require(run.get("id") == number and run.get("status") in
                 {"queued", "pending", "in_progress", "requested", "waiting"},
@@ -128,7 +134,8 @@ def supervise(mode, job, revision, image):
         require(isinstance(config, str) and re.fullmatch("[a-zA-Z0-9+/=_-]+", config),
                 "Invalid one-use configuration")
         subprocess.run(["timeout", "--signal=TERM", "--kill-after=45s", "240m" if mode == "publish" else "100m", *roller],
-                       input=config.encode("ascii") + b"\n", check=True)
+                       input=config.encode("ascii") + b"\n", stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, check=True)
     finally:
         # Ephemeral runners normally unregister themselves when their one job exits.
         current = api(BASE + "/actions/runners?per_page=100")["runners"]

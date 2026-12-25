@@ -75,7 +75,7 @@ for attempt in {1..50}; do
     sleep 0.2
 done
 docker_cmd exec "$relay" test -S /run/aw-egress/github.sock
-docker_cmd run -i --rm --name "$runner" --network none \
+docker_cmd run -i --rm --name "$runner" --network none --log-driver none \
     --memory=6g --pids-limit=512 --cpus=4 "${isolate[@]}" "${extra[@]}" \
     --mount "type=volume,source=$network,target=/run/aw-egress,readonly" \
     --entrypoint bash "$image" /opt/aw/start.sh "${start[@]}"
