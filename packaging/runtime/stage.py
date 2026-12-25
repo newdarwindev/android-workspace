@@ -146,6 +146,11 @@ def install_python(target: str, cache: Path, python_dir: Path) -> None:
             link.unlink()
             if link.name != "libpython3.12.so":
                 shutil.copy2(dst, link)
+        # The install-only archive omits the top-level PSF license.
+        source = cache.parent / "PSF-3.12.12.txt"
+        if sha256(source) != "3b2f81fe21d181c499c59a256c8e1968455d6689d269aa85373bfb6af41da3bf":
+            raise ValueError("Mismatched Python license")
+        shutil.copyfile(source, python_dir / "LICENSE.txt")
         return
     archive = fetch(WINDOWS_PYTHON_URL, cache / Path(WINDOWS_PYTHON_URL).name, WINDOWS_PYTHON_SHA256)
     python_dir.mkdir(parents=True)
@@ -181,6 +186,36 @@ def copy_helpers(payload: Path, helper_dir: Path, server: Path) -> None:
     if not server.is_file():
         raise ValueError(f"missing scrcpy server: {server}")
     shutil.copy2(server, helpers / "scrcpy-server")
+    license_root = helper_dir / "licenses"
+    required = (
+        license_root / "scrcpy" / "COPYING",
+        license_root / "qt" / "GPL-3.0.txt",
+    )
+    for source in required:
+        if not source.is_file() or source.is_symlink():
+            raise ValueError(f"missing required helper license: {source}")
+    apache_text = (license_root / "scrcpy" / "COPYING").read_text(encoding="utf-8", errors="replace")
+    if "Apache License" not in apache_text or "Version 2.0" not in apache_text:
+        raise ValueError("scrcpy COPYING must contain the complete Apache-2.0 text")
+    gpl_text = (license_root / "qt" / "GPL-3.0.txt").read_text(encoding="utf-8", errors="replace")
+    if "GNU GENERAL PUBLIC LICENSE" not in gpl_text or "Version 3" not in gpl_text:
+        raise ValueError("Qt GPL-3.0.txt must contain the complete GPL-3.0 text")
+    usbssh = license_root / "usbssh"
+    usbssh_files = list(usbssh.rglob("*")) if usbssh.is_dir() and not usbssh.is_symlink() else []
+    if len([p for p in usbssh_files if p.is_file() and not p.is_symlink()]) < 5:
+        raise ValueError(f"missing Go module license bundle: {usbssh}")
+    destination = payload / "licenses" / "helpers"
+    for source in sorted(license_root.rglob("*")):
+        if source.is_symlink():
+            raise ValueError(f"helper license tree contains a symbolic link: {source}")
+        if source.is_dir():
+            continue
+        if not source.is_file():
+            raise ValueError(f"helper license tree contains an unsupported file: {source}")
+        relative = source.relative_to(license_root)
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
 
 
 def copy_decoder(payload: Path, decoder_dir: Path, target: str) -> None:
@@ -265,7 +300,18 @@ def write_windows_launcher(payload: Path) -> None:
 def write_notices(payload: Path, wheels: list[Path], target: str) -> None:
     notices = payload / "THIRD_PARTY_NOTICES.txt"
     python_version = "3.12.12" if target == "linux" else WINDOWS_PYTHON_VERSION
-    lines = ["Android Workspace runtime components", "Target: x86_64 " + target, "", "Python " + python_version + " (PSF License)", "  https://docs.python.org/3/license.html", "  https://github.com/astral-sh/python-build-standalone/releases/tag/20251028", "  https://www.python.org/downloads/release/python-31210/", "PySide6-Essentials 6.9.3 and shiboken6 6.9.3 (LGPL-3.0/GPL-3.0/commercial)", "  https://www.qt.io/licensing/open-source-lgpl-obligations", "  Wheel license files are copied below licenses/.", "Android Workspace FFmpeg decoder (LGPL-2.1; built and replaceable independently)", "  The decoder license notice is included under decoder/.", "pyte 0.8.2 (LGPL-3.0), wcwidth 0.2.14 (MIT)", "paramiko 4.0.0 (LGPL-2.1), bcrypt 4.3.0 (Apache-2.0), cryptography 44.0.2 (Apache-2.0/BSD-3-Clause), PyNaCl 1.5.0 (Apache-2.0), cffi 1.17.1 (MIT), pycparser 2.22 (BSD-3-Clause), invoke 2.2.0 (BSD-2-Clause)", "", "Per-artifact URLs and SHA-256 hashes are recorded in packaging/runtime/wheels.lock.json.", "All license-like files and distribution metadata from each wheel are copied under licenses/.", ""]
+    lines = ["Android Workspace runtime components", "Target: x86_64 " + target, "", "Python " + python_version + " (PSF License)", "  https://docs.python.org/3/license.html", "  https://github.com/astral-sh/python-build-standalone/releases/tag/20251028", "  https://www.python.org/downloads/release/python-31210/", "PySide6-Essentials 6.9.3 and shiboken6 6.9.3 (LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only, per wheel metadata)", "  https://www.qt.io/licensing/open-source-lgpl-obligations", "  LGPL-3.0 text is included as licenses/Qt-LGPL-3.0.txt; GPL-3.0 text is included under licenses/helpers/qt/.", "scrcpy-server 3.3.4 (Apache-2.0); notice included under licenses/helpers/scrcpy/.", "usbssh Go modules: github.com/creack/pty v1.1.21; github.com/gliderlabs/ssh v0.3.8; golang.org/x/crypto v0.58.0; github.com/anmitsu/go-shlex v0.0.0-20200514113438-38f4b401e2be; golang.org/x/sys v0.49.0. Their license texts are included under licenses/helpers/usbssh/.", "Android Workspace FFmpeg decoder (LGPL-2.1; built and replaceable independently)", "  The decoder license notice is included under decoder/.", "pyte 0.8.2 (LGPL-3.0), wcwidth 0.2.14 (MIT)", "paramiko 4.0.0 (LGPL-2.1), bcrypt 4.3.0 (Apache-2.0), cryptography 44.0.2 (Apache-2.0/BSD-3-Clause), PyNaCl 1.5.0 (Apache-2.0), cffi 1.17.1 (MIT), pycparser 2.22 (BSD-3-Clause), invoke 2.2.0 (BSD-2-Clause)", "", "Per-artifact URLs and SHA-256 hashes are recorded in packaging/runtime/wheels.lock.json.", "All license-like files and distribution metadata from each wheel are copied under licenses/.", ""]
+    lines[1:1] = [
+        "Copyright 2026 newdarwindev. All rights reserved in the project code.",
+        "Third-party components remain subject to their respective terms.",
+        "Qt, PySide and the decoder may be replaced independently. Nothing in these",
+        "notices limits modification or reverse engineering allowed under their licenses.",
+        "Qt source https://download.qt.io/archive/qt/6.9/6.9.3/single/",
+        "PySide source https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.9.3-src/",
+        "FFmpeg and adapter source are provided in the decoder-source.tar.gz release asset.",
+        "scrcpy copyright Genymobile and contributors. https://github.com/Genymobile/scrcpy/tree/v3.3.4",
+        "",
+    ]
     (payload / "licenses").mkdir(exist_ok=True)
     python_license_candidates = [
         payload / "python" / "LICENSE.txt",
@@ -276,6 +322,8 @@ def write_notices(payload: Path, wheels: list[Path], target: str) -> None:
         if candidate.is_file():
             shutil.copy2(candidate, payload / "licenses" / "Python-LICENSE.txt")
             break
+    else:
+        raise ValueError("pinned CPython distribution is missing its PSF license text")
     for wheel in wheels:
         with zipfile.ZipFile(wheel) as archive:
             for member in archive.namelist():
@@ -288,6 +336,18 @@ def write_notices(payload: Path, wheels: list[Path], target: str) -> None:
                     out = payload / "licenses" / rel
                     out.parent.mkdir(parents=True, exist_ok=True)
                     out.write_bytes(data)
+    pyte_license = next(
+        (p for p in payload.rglob("pyte-*.dist-info/LICENSE") if p.is_file()),
+        None,
+    )
+    if pyte_license is None:
+        raise ValueError("pinned pyte wheel is missing its LGPL-3.0 text")
+    pyte_text = pyte_license.read_text(encoding="utf-8", errors="replace")
+    if "GNU LESSER GENERAL PUBLIC LICENSE" not in pyte_text or "Version 3" not in pyte_text:
+        raise ValueError("pinned pyte license file is not the complete LGPL-3.0 text")
+    target_license = payload / "licenses" / "Qt-LGPL-3.0.txt"
+    target_license.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(pyte_license, target_license)
     lines.extend(["", "Component file hashes and staged file inventory: components.json", ""])
     notices.write_text("\n".join(lines), encoding="utf-8")
 
@@ -300,6 +360,33 @@ def trim_qt(site: Path, target: str) -> None:
     platforms = plugins / "platforms"
     if not platforms.is_dir():
         raise ValueError("PySide6 wheel is missing Qt platform plugins")
+    required_modules = ("QtCore", "QtGui", "QtWidgets", "QtDBus")
+    extension = ".pyd" if target == "windows" else ".so"
+    missing_modules = [
+        name for name in required_modules
+        if not any((site / "PySide6").glob(name + "*" + extension))
+    ]
+    if missing_modules:
+        raise ValueError("PySide6 runtime is missing required modules: " + ", ".join(missing_modules))
+    library_root = qt / ("bin" if target == "windows" else "lib")
+    # Windows wheels normally place the runtime DLLs next to the extension modules.
+    if target == "windows" and (qt / "Qt6Core.dll").is_file():
+        library_root = qt
+    required_libraries = ("Qt6Core", "Qt6Gui", "Qt6Widgets", "Qt6DBus")
+    if target == "windows":
+        required_libraries += ("Qt6Network",)
+    missing_libraries = [
+        name for name in required_libraries
+        if not any(library_root.glob(name + "*.dll" if target == "windows" else "*" + name + "*.so*"))
+    ]
+    if missing_libraries:
+        raise ValueError("PySide6 runtime is missing required Qt libraries: " + ", ".join(missing_libraries))
+    if target == "windows":
+        python_dir = site.parents[1]
+        required_python_files = ("python.exe", "python312.dll", "python312.zip", "vcruntime140.dll")
+        missing_python = [name for name in required_python_files if not (python_dir / name).is_file()]
+        if missing_python:
+            raise ValueError("Windows Python runtime is missing: " + ", ".join(missing_python))
     keep = ("qxcb", "qwayland", "qoffscreen", "qwindows", "qminimal")
     for item in platforms.iterdir():
         if item.is_file() and not any(token in item.name.lower() for token in keep):

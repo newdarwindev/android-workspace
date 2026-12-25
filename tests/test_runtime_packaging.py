@@ -82,16 +82,95 @@ class RuntimePackagingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 stage.copy_decoder(payload, decoder, "linux")
 
+    def test_helper_stage_requires_and_copies_scrcpy_go_and_qt_licenses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            helpers = root / "helpers"
+            helpers.mkdir()
+            for arch in ("arm", "arm64", "386", "amd64", "riscv64"):
+                (helpers / f"usbssh-{arch}").write_bytes(b"helper")
+            server = root / "scrcpy-server"
+            server.write_bytes(b"server")
+            licenses = helpers / "licenses"
+            (licenses / "scrcpy").mkdir(parents=True)
+            (licenses / "scrcpy/COPYING").write_text("Apache License\nVersion 2.0")
+            (licenses / "qt").mkdir()
+            (licenses / "qt/GPL-3.0.txt").write_text("GNU GENERAL PUBLIC LICENSE\nVersion 3")
+            (licenses / "usbssh").mkdir()
+            for module in ("creack-pty", "gliderlabs-ssh", "golang-x-crypto", "go-shlex", "golang-x-sys"):
+                (licenses / "usbssh" / f"{module}.LICENSE").write_text("BSD License")
+            payload = root / "payload"
+            payload.mkdir()
+            stage.copy_helpers(payload, helpers, server)
+            self.assertEqual(
+                (payload / "licenses/helpers/scrcpy/COPYING").read_text(),
+                "Apache License\nVersion 2.0",
+            )
+            self.assertTrue((payload / "licenses/helpers/qt/GPL-3.0.txt").is_file())
+            self.assertTrue((payload / "licenses/helpers/usbssh/creack-pty.LICENSE").is_file())
+
+    def test_trim_qt_requires_qtdbus_and_keeps_linux_and_windows_runtime(self):
+        for target in ("linux", "windows"):
+            with tempfile.TemporaryDirectory() as tmp:
+                site = Path(tmp)
+                if target == "windows":
+                    site = site / "python/Lib/site-packages"
+                    site.mkdir(parents=True)
+                    for name in ("python.exe", "python312.dll", "python312.zip", "vcruntime140.dll"):
+                        (site.parents[1] / name).touch()
+                qt = site / "PySide6/Qt"
+                platforms = qt / "plugins/platforms"
+                platforms.mkdir(parents=True)
+                expected = ("qwindows", "qoffscreen") if target == "windows" else ("qxcb", "qwayland", "qoffscreen")
+                for name in expected:
+                    suffix = ".dll" if target == "windows" else ".so"
+                    (platforms / f"{name}{suffix}").touch()
+                ext = ".pyd" if target == "windows" else ".abi3.so"
+                for module in ("QtCore", "QtGui", "QtWidgets", "QtDBus"):
+                    (site / "PySide6" / f"{module}{ext}").touch()
+                library_root = qt / ("bin" if target == "windows" else "lib")
+                library_root.mkdir(parents=True)
+                suffix = ".dll" if target == "windows" else ".so.6"
+                for library in ("Qt6Core", "Qt6Gui", "Qt6Widgets", "Qt6DBus"):
+                    prefix = "" if target == "windows" else "lib"
+                    (library_root / f"{prefix}{library}{suffix}").touch()
+                if target == "windows":
+                    (library_root / "Qt6Network.dll").write_bytes(b"dependency")
+                stage.trim_qt(site, target)
+                self.assertTrue((site / "PySide6" / f"QtDBus{ext}").exists())
+
     def test_notice_directory_entries_are_not_written_as_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            (root / "python").mkdir()
+            (root / "python/LICENSE.txt").write_text("Python Software Foundation License")
             wheel = root / "sample.whl"
             with zipfile.ZipFile(wheel, "w") as zf:
                 zf.writestr("sample.dist-info/licenses/", b"")
                 zf.writestr("sample.dist-info/licenses/LICENSE.txt", b"sample terms")
+                zf.writestr("pyte-0.8.2.dist-info/LICENSE", b"GNU LESSER GENERAL PUBLIC LICENSE\nVersion 3")
+                zf.writestr("pyside6_essentials-6.9.3.dist-info/METADATA", b"License: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only")
             stage.write_notices(root, [wheel], "linux")
             self.assertEqual((root / "licenses/sample/sample.dist-info/licenses/LICENSE.txt").read_bytes(),
                              b"sample terms")
+            self.assertIn("Version 3", (root / "licenses/Qt-LGPL-3.0.txt").read_text())
+
+    def test_qt_dbus_missing_library_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            site = Path(tmp)
+            qt = site / "PySide6/Qt"
+            platforms = qt / "plugins/platforms"
+            platforms.mkdir(parents=True)
+            for name in ("qxcb", "qwayland", "qoffscreen"):
+                (platforms / f"{name}.so").touch()
+            for module in ("QtCore", "QtGui", "QtWidgets", "QtDBus"):
+                (site / "PySide6" / f"{module}.abi3.so").touch()
+            libs = qt / "lib"
+            libs.mkdir()
+            for library in ("Qt6Core", "Qt6Gui", "Qt6Widgets"):
+                (libs / f"{library}.so.6").touch()
+            with self.assertRaisesRegex(ValueError, "Qt6DBus"):
+                stage.trim_qt(site, "linux")
 
     def test_source_stage_keeps_capture_support_without_test_artifacts(self):
         with tempfile.TemporaryDirectory() as tmp:
