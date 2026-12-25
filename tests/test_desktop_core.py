@@ -166,6 +166,16 @@ class InputTests(unittest.TestCase):
         s.close()
         self.assertFalse(s.action("restart"))
 
+    def test_usb_return_keeps_only_same_phone_ssh_channel(self):
+        import queue
+        s = session.Session(phone(tid="7", wifi=True))
+        inbox = s.ssh_queue = queue.Queue()
+        self.assertFalse(s.prefer_usb(phone("OTHER")))
+        self.assertTrue(s.prefer_usb(phone()))
+        self.assertFalse(s.phone.wifi)
+        self.assertIs(s.ssh_queue, inbox)
+        s.close()
+
     def test_mailbox_discards_stale_screen_frames(self):
         box = session.Mailbox()
         for i in range(280):

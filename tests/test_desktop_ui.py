@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt, QPointF
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
-from desktop.ui import Dashboard
+from desktop.ui import Dashboard, RenameDialog
 from desktop.synthetic import SCENARIOS, fixture_devices, populate
 
 
@@ -122,6 +122,83 @@ class DashboardTests(unittest.TestCase):
         self.window.tiles["test-0"].screen.input_released.emit()
         self.assertEqual(self.actions[-1], ("test-0", "release", None))
 
+    def test_private_name_and_emoji_rename_payload(self):
+        self.window.set_devices([device()])
+        self.window.rename_device("test-0", "  Lab phone  ", " 🪐 ")
+        self.assertEqual(self.actions[-1], ("test-0", "rename", {"name": "Lab phone", "emoji": "🪐"}))
+
+    def test_rename_dialog_has_local_name_and_symbol_fields(self):
+        dialog = RenameDialog("Pixel 3a", "🌻", self.window)
+        dialog.name_edit.setText("Bench phone")
+        dialog.emoji_edit.setText("🧩")
+        self.assertEqual(dialog.values(), ("Bench phone", "🧩"))
+        self.assertEqual(dialog.name_edit.accessibleName(), "Private display name")
+        self.assertEqual(dialog.emoji_edit.accessibleName(), "Device symbol")
+        dialog.close()
+
+    def test_tile_menu_moves_and_disables_end_positions(self):
+        self.window.set_devices([device(0), device(1)])
+        first = self.window.tiles["test-0"]
+        second = self.window.tiles["test-1"]
+        self.assertFalse(first.move_earlier_action.isEnabled())
+        self.assertFalse(second.move_later_action.isEnabled())
+        first.move_later_action.trigger()
+        second.move_earlier_action.trigger()
+        self.assertEqual(self.actions[-2:], [
+            ("test-0", "move", 1), ("test-1", "move", -1),
+        ])
+
+    def test_sign_in_menu_is_opt_in_and_can_be_hidden(self):
+        self.assertTrue(self.window.options_button.isHidden())
+        self.window.set_autostart(False)
+        self.assertFalse(self.window.options_button.isHidden())
+        self.assertFalse(self.window.autostart_action.isChecked())
+        self.window.autostart_action.trigger()
+        self.assertEqual(self.actions[-1], ("", "autostart", True))
+        self.window.set_autostart(None)
+        self.assertTrue(self.window.options_button.isHidden())
+
+    def test_close_callback_can_cancel_or_allow_close(self):
+        self.window.show()
+        self.window.confirm_close = lambda: False
+        self.assertFalse(self.window.close())
+        self.assertFalse(self.window.isHidden())
+        self.window.confirm_close = lambda: True
+        self.assertTrue(self.window.close())
+
+    def test_zoomed_pause_control_has_visible_label(self):
+        self.window.set_devices([device()])
+        tile = self.window.tiles["test-0"]
+        self.window._set_zoom("test-0")
+        self.assertIn("Pause", tile.pause_btn.text())
+        self.window.set_devices([device(paused=True)])
+        self.assertIn("Resume", tile.pause_btn.text())
+
+    def test_keyboard_focus_zooms_active_phone_and_restores_grid(self):
+        self.window.set_devices([device(0), device(1)])
+        self.window.show()
+        APP.processEvents()
+        target = self.window.tiles["test-1"]._pane_widgets["SSH"]
+        self.window._selection = {"test-1"}
+        target.setFocus()
+        APP.processEvents()
+        self.window._input_method_visibility_changed(True)
+        self.assertEqual(self.window._zoom_id, "test-1")
+        self.window._input_method_visibility_changed(False)
+        self.assertIsNone(self.window._zoom_id)
+
+    def test_compact_layout_shows_two_selected_panes_when_side_is_wide(self):
+        self.window.resize(1920, 700)
+        self.window.set_devices([device(i) for i in range(4)])
+        self.window.show()
+        APP.processEvents()
+        APP.processEvents()
+        tile = self.window.tiles["test-0"]
+        visible = [name for name, pane in tile._pane_widgets.items() if not pane.isHidden()]
+        self.assertTrue(tile._compact)
+        self.assertGreaterEqual(tile.side.width(), 340)
+        self.assertEqual(len(visible), 2)
+
     def test_screen_key_data_includes_press_release_and_modifiers(self):
         self.window.set_devices([device()])
         tile = self.window.tiles["test-0"]
@@ -145,6 +222,15 @@ class DashboardTests(unittest.TestCase):
         self.assertIn(("test-0", "visible", True), self.actions)
         self.window._set_zoom(None)
         self.assertIn(("test-0", "visible", False), self.actions)
+
+    def test_same_zoom_button_returns_to_the_grid_and_log_history_is_bounded(self):
+        self.window.set_devices([device(), device(1)])
+        tile = self.window.tiles["test-0"]
+        tile.zoom_btn.click()
+        tile.zoom_btn.click()
+        self.assertIsNone(self.window._zoom_id)
+        tile.append_log("line\n" * 1800)
+        self.assertLessEqual(tile._pane_widgets["Logcat"].blockCount(), 1200)
 
     def test_zoom_view_can_show_screen_or_terminal_alone(self):
         self.window.set_devices([device()])
@@ -184,6 +270,20 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(len(self.window.tiles), 4)
         self.assertGreater(len(self.window.tiles["demo-01"]._selected_panes), 1)
         self.assertFalse(self.window.synthetic_badge.isHidden())
+
+    def test_diagnostics_keep_meter_colors_without_interpreting_markup(self):
+        self.window.set_devices([device()])
+        tile = self.window.tiles["test-0"]
+        tile.set_system("\x1b[38;2;117;219;177mCPU ━━━━━\x1b[0m\n<h1>sample</h1>")
+        widget = tile._pane_widgets["System"]
+        self.assertEqual(widget.toPlainText(), "CPU ━━━━━\n<h1>sample</h1>")
+        region = widget.document().find("CPU")
+        self.assertEqual(region.charFormat().foreground().color().name(), "#75dbb1")
+        tile.set_system("\x1b[2J\x1b[1HRAM")
+        self.assertEqual(widget.toPlainText(), "RAM")
+        tile.append_log("\x1b[38;2;117;219;177mData\x1b[0m one")
+        tile.append_log("Two")
+        self.assertEqual(tile._pane_widgets["Logcat"].toPlainText(), "Data one\nTwo")
 
     def test_multi_select_button_has_accessible_name(self):
         self.window.set_devices([device()])

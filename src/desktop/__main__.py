@@ -20,10 +20,10 @@ def dimensions(text):
     raise argparse.ArgumentTypeError("Choose WIDTHxHEIGHT between 650x480 and 4096x2160")
 
 
-def app_instance(*, offline=False):
+def app_instance(*, offline=False, scale=1):
     if offline:
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
-        os.environ["QT_SCALE_FACTOR"] = "1"
+        os.environ["QT_SCALE_FACTOR"] = str(scale)
         os.environ["QT_SCREEN_SCALE_FACTORS"] = "1"
         os.environ.pop("QT_AUTO_SCREEN_SCALE_FACTOR", None)
     from PySide6.QtWidgets import QApplication
@@ -34,7 +34,7 @@ def app_instance(*, offline=False):
     return application
 
 
-def examples(app, output, size, scenarios=None):
+def examples(app, output, size, scenarios=None, scale=1):
     from PySide6.QtCore import QCoreApplication, QEvent
     from . import synthetic
     from .terminal import Terminal
@@ -47,7 +47,7 @@ def examples(app, output, size, scenarios=None):
     for scenario in scenarios or synthetic.SCENARIOS:
         window = Dashboard()
         window.set_terminal_factory(lambda _: Terminal())
-        window.resize(*size)
+        window.resize(*(round(px / scale) for px in size))
         window.show()
         app.processEvents()
         synthetic.populate(window, scenario)
@@ -97,7 +97,12 @@ def main(argv=None):
     mode.add_argument("--version", action="store_true")
     mode.add_argument("--self-test", action="store_true", help="check installed files offline")
     mode.add_argument("--capture-synthetic", type=Path, metavar="FOLDER")
+    mode.add_argument("--desktop-check", action="store_true", help="verify the current desktop without accessing phones")
+    mode.add_argument("--verify-live", action="store_true", help="check two locally authorized devices without saving private output")
+    parser.add_argument("--report", type=Path, help="new file for aggregate probe results")
+    parser.add_argument("--seconds", type=int, default=10, help="stability period for --verify-live")
     mode.add_argument("--import-identities", type=Path, metavar="FILE")
+    parser.add_argument("--scale", type=int, default=100, choices=(100, 125, 150), help="synthetic display scale in percent")
     parser.add_argument("--size", default=(1280, 800), type=dimensions, metavar="WIDTHxHEIGHT")
     args = parser.parse_args(argv)
     if args.version:
@@ -105,20 +110,24 @@ def main(argv=None):
             print("Android Workspace " + __version__)
         return 0
     if args.self_test or args.capture_synthetic is not None:
-        app = app_instance(offline=True)
+        scale = args.scale / 100 if args.capture_synthetic else 1
+        app = app_instance(offline=True, scale=scale)
         if args.self_test:
             self_test(app)
         else:
-            examples(app, args.capture_synthetic, args.size)
+            examples(app, args.capture_synthetic, args.size, scale=scale)
         return 0
     if any(os.environ.get(k) == "1" for k in ("ANDROID_WORKSPACE_OFFLINE", "ANDROID_WORKSPACE_SYNTHETIC")):
         parser.error("Offline mode requires --self-test, --version or --capture-synthetic")
 
+    if args.verify_live:
+        from .live import verify
+        return verify(args.report, args.seconds)
     from .identity import Profiles, read_json
-    if args.import_identities is not None:
-        Profiles().merge(read_json(args.import_identities.resolve(strict=True), None))
-        return 0
-    app = app_instance()
+    app = app_instance(offline=args.import_identities is not None)
+    from . import platforms
+    if args.desktop_check:
+        return platforms.check_desktop(app, args.report)
     from PySide6.QtWidgets import QMessageBox
     from PySide6.QtCore import QLockFile
     from .identity import private_dir
@@ -130,26 +139,36 @@ def main(argv=None):
     lock = QLockFile(str(folder / "dashboard.lock"))
     lock.setStaleLockTime(0)
     if not lock.tryLock(0):
-        QMessageBox.information(None, "Android Workspace", "A dashboard is already running in this profile.")
+        if args.import_identities is None:
+            QMessageBox.information(None, "Android Workspace", "A dashboard is already running in this profile.")
         return 1
     try:
         profiles = Profiles(folder)
+        if args.import_identities is not None:
+            profiles.import_map(read_json(args.import_identities.resolve(strict=True), None))
+            lock.unlock()
+            return 0
     except (OSError, ValueError, TypeError, KeyError):
+        if args.import_identities is not None:
+            lock.unlock()
+            return 1
         QMessageBox.warning(None, "Android Workspace",
                             "Could not read local preferences. Check the private profile files before reopening.")
         return 1
     window = Dashboard()
     controller = Application(window, profiles)
     app.aboutToQuit.connect(controller.close)
-    if app.primaryScreen().availableGeometry().width() <= 1366:
-        window.showMaximized()
-    else:
-        window.resize(1440, 850)
-        window.show()
+    from .startup import startup_for
+    controller.set_startup(startup_for(window, folder, controller.startup_result))
+    platforms.restore(window, folder)
+    watcher = platforms.observe_lock(window, controller.lock_changed)
     controller.start()
     try:
         return app.exec()
     finally:
+        if watcher:
+            watcher.close()
+        platforms.remember(window, folder)
         controller.close()
         lock.unlock()
 

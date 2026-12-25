@@ -63,6 +63,15 @@ def app_stylesheet() -> str:
                                       selection-color: {c['text']};
                                       selection-background-color: #315277;
                                       border: 1px solid {c['line']}; outline: 0; }}
+        QDialog {{ background: {c['surface']}; }}
+        QLineEdit {{ color: {c['text']}; background: #0c131b; border: 1px solid {c['line']};
+                     border-radius: 7px; padding: 7px 9px; selection-background-color: #315277; }}
+        QLineEdit:focus {{ border-color: {c['blue']}; }}
+        QMenu {{ color: {c['text']}; background: {c['surface_raised']};
+                 border: 1px solid {c['line']}; padding: 5px; }}
+        QMenu::item {{ padding: 7px 22px; border-radius: 5px; }}
+        QMenu::item:selected {{ color: {c['text']}; background: #315277; }}
+        QMenu::separator {{ height: 1px; background: {c['line']}; margin: 4px 7px; }}
         QLabel#eyebrow {{ color: {c['mint']}; font-size: 10px; font-weight: 700;
                          letter-spacing: 1px; }}
         QLabel#title {{ font-size: 22px; font-weight: 750; }}

@@ -98,6 +98,17 @@ class Session:
             else:
                 self.stopped.wait(min(20, 2 ** failures))
 
+    def prefer_usb(self, phone):
+        """Switch new work to USB while an existing, verified Wi-Fi shell drains."""
+        if (phone.id != self.phone.id or not self.phone.wifi or phone.wifi
+                or self.ssh_queue is None or self.stopped.is_set()):
+            return False
+        self.phone = phone
+        if not phone.hid:
+            self.keyboard = "sdk"
+        self.set_view(restart=True)
+        return True
+
     def set_view(self, visible=None, paused=None, restart=False):
         if visible is not None:
             self.visible = visible
@@ -212,7 +223,7 @@ class Session:
         base = [diag.safe(line, 100) for line in read_command(phone.tid, diag.BASE).splitlines()]
         old = None
         slow = 0
-        while not self.stopped.is_set():
+        while not self.stopped.is_set() and phone == self.phone:
             start = time.monotonic()
             full = start >= slow
             if full:
@@ -222,16 +233,17 @@ class Session:
             old = diag.sample(data, old)
             lines = diag.render(old, base, 48, 32)
             self.state["System"] = "Live"
-            self.mail.write("system", "\n".join(map(plain, lines)))
+            self.mail.write("system", "\n".join(lines))
             self.stopped.wait(max(0.1, 2.5 - (time.monotonic() - start)))
 
     def _log(self):
-        self.phone.check()
-        with stream(self.phone.tid, "exec:" + LOG) as sock:
+        phone = self.phone
+        phone.check()
+        with stream(phone.tid, "exec:" + LOG) as sock:
             sock.settimeout(0.5)
             pending = b""
             self.state["Logcat"] = "Live"
-            while not self.stopped.is_set():
+            while not self.stopped.is_set() and phone == self.phone:
                 try:
                     data = sock.recv(8192)
                 except socket.timeout:
@@ -241,4 +253,4 @@ class Session:
                 *lines, pending = (pending + data).split(b"\n")
                 pending = pending[:8192]
                 for line in lines:
-                    self.mail.write("log", plain(diag.format_log(line.decode("utf-8", "replace"))))
+                    self.mail.write("log", diag.format_log(line.decode("utf-8", "replace")))

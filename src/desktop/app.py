@@ -54,6 +54,8 @@ class Application:
         self.shapes = {}
         self.offline = {}
         self.visible = False
+        self.locked = False
+        self.startup = None
         self.pending = 0
         self.failed = False
         self.notice_until = 0
@@ -64,6 +66,39 @@ class Application:
         window.set_terminal_factory(lambda _: Terminal())
         window.visibility_changed.connect(self.visibility)
         window.action.connect(self.action)
+        window.confirm_close = self.confirm_close
+
+    def confirm_close(self):
+        if self.closed or not any(key not in self.offline for key in self.sessions):
+            return True
+        from PySide6.QtWidgets import QMessageBox
+        return QMessageBox.question(
+            self.window, "Close Android Workspace?",
+            "Closing ends active phone terminals and mirrors. Minimize to keep terminals open.",
+            QMessageBox.StandardButton.Close | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel) == QMessageBox.StandardButton.Close
+
+    def set_startup(self, startup):
+        self.startup = startup
+        self.window.set_autostart(startup.enabled() if startup else None)
+
+    def startup_result(self, enabled, success):
+        self.window.set_autostart(enabled)
+        self.message(("Start at sign-in enabled." if enabled else "Start at sign-in disabled.")
+                     if success else "Could not change the sign-in preference.")
+
+    def lock_changed(self, locked):
+        self.locked = bool(locked)
+        if self.locked:
+            self.stop_screens()
+            self.window.setEnabled(False)
+        else:
+            self.window.setEnabled(True)
+
+    def stop_screens(self):
+        for key, session in self.sessions.items():
+            session.set_view(visible=False)
+            self.window.set_frame(key, None)
 
     def start(self):
         self.scan.thread.start()
@@ -74,7 +109,20 @@ class Application:
         self.notice_until = time.monotonic() + 6
 
     def action(self, key, op, payload):
-        if op == "retry":
+        if self.locked or self.closed:
+            return
+        if op == "autostart" and self.startup:
+            self.startup.request(bool(payload))
+        elif op in ("rename", "move") and key in self.sessions:
+            try:
+                if op == "rename":
+                    self.profiles.rename(key, payload)
+                else:
+                    self.profiles.move(key, payload, self.sessions)
+            except (OSError, ValueError, KeyError, TypeError):
+                self.message("Could not save the change. Each phone needs a name and a unique icon.")
+            self.refresh()
+        elif op == "retry":
             self.scan.retry.set()
             self.message("Checking this computer’s ADB connections…")
         elif op not in ("pane", "visible") and key in self.sessions:
@@ -91,8 +139,7 @@ class Application:
     def visibility(self, value):
         self.visible = value
         if not value:
-            for session in self.sessions.values():
-                session.set_view(visible=False)
+            self.stop_screens()
 
     def _remember(self):
         if self.window.tiles:
@@ -128,6 +175,9 @@ class Application:
             current = self.sessions.get(key)
             if current and current.phone == phone and key not in self.offline:
                 continue
+            if current and key not in self.offline and current.prefer_usb(phone):
+                self.window.set_frame(key, None)
+                continue
             pref = self.profiles.ui.get("devices", {}).get(key, {})
             if current:
                 current.close()
@@ -141,7 +191,10 @@ class Application:
 
     def refresh(self):
         rows = []
-        for key, session in self.sessions.items():
+        for key in self.profiles.table:
+            if key not in self.sessions:
+                continue
+            session = self.sessions[key]
             phone = session.phone
             screen = session.state["Screen"]
             if key in self.offline:
@@ -185,7 +238,7 @@ class Application:
             if key in self.offline:
                 continue
             tile = self.window.tiles.get(key)
-            visible = self.visible and tile is not None and tile.screen.isVisible()
+            visible = self.visible and not self.locked and tile is not None and tile.screen.isVisible()
             if visible != session.visible:
                 session.set_view(visible=visible)
                 if not visible:

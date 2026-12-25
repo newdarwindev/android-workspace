@@ -5,13 +5,15 @@ from __future__ import annotations
 from math import ceil
 
 from PySide6.QtCore import Qt, Signal, QRectF, QEvent, QTimer
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QShortcut, QKeySequence
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QShortcut, QKeySequence, QGuiApplication
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QMainWindow,
-    QBoxLayout, QComboBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QApplication, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMainWindow,
+    QBoxLayout, QComboBox, QFormLayout, QLineEdit, QMenu, QPlainTextEdit, QPushButton,
+    QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from .appearance import app_stylesheet
+from .diagnostic_view import write as write_diagnostics
 
 
 def _enum_int(value) -> int:
@@ -154,10 +156,42 @@ class DeviceHeader(QFrame):
         super().mouseDoubleClickEvent(event)
 
 
+class RenameDialog(QDialog):
+    """Collect the local friendly name and symbol for one handset."""
+
+    def __init__(self, name: str, emoji: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Private device label")
+        self.setAccessibleName("Edit private device label")
+        layout = QVBoxLayout(self)
+        note = QLabel("This label is used in your local workspace.")
+        note.setObjectName("subtle")
+        layout.addWidget(note)
+        form = QFormLayout()
+        self.name_edit = QLineEdit(name)
+        self.name_edit.setMaxLength(48)
+        self.name_edit.setAccessibleName("Private display name")
+        self.emoji_edit = QLineEdit(emoji)
+        self.emoji_edit.setMaxLength(16)
+        self.emoji_edit.setAccessibleName("Device symbol")
+        form.addRow("Display name", self.name_edit)
+        form.addRow("Symbol", self.emoji_edit)
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Save)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def values(self) -> tuple[str, str]:
+        return self.name_edit.text().strip(), self.emoji_edit.text().strip()
+
+
 class DeviceTile(QFrame):
     action = Signal(str, str, object)
     zoom_requested = Signal(str)
     pane_focus = Signal(str, str)
+    rename_requested = Signal(str)
+    move_requested = Signal(str, int)
 
     def __init__(self, device: dict, terminal_factory=None, parent=None):
         super().__init__(parent)
@@ -220,6 +254,19 @@ class DeviceTile(QFrame):
         self.mode_picker.currentIndexChanged.connect(self._view_mode_changed)
         self.mode_picker.hide()
         header.addWidget(self.mode_picker)
+        self.menu_btn = _button("...", "Device options: edit label or move tile", object_name="quiet")
+        self.menu_btn.setFixedWidth(48)
+        self.menu_btn.setStyleSheet("padding: 3px 4px;")
+        self.tile_menu = QMenu(self)
+        self.rename_action = self.tile_menu.addAction("Edit private name and symbol")
+        self.rename_action.triggered.connect(lambda: self.rename_requested.emit(self.device_id))
+        self.tile_menu.addSeparator()
+        self.move_earlier_action = self.tile_menu.addAction("Move earlier")
+        self.move_earlier_action.triggered.connect(lambda: self.move_requested.emit(self.device_id, -1))
+        self.move_later_action = self.tile_menu.addAction("Move later")
+        self.move_later_action.triggered.connect(lambda: self.move_requested.emit(self.device_id, 1))
+        self.menu_btn.setMenu(self.tile_menu)
+        header.addWidget(self.menu_btn)
         self.header.double_tapped.connect(lambda: self.zoom_requested.emit(self.device_id))
         outer.addWidget(self.header)
 
@@ -300,8 +347,11 @@ class DeviceTile(QFrame):
             else:
                 widget = QPlainTextEdit()
                 widget.setReadOnly(pane != "SSH")
+                widget.setMaximumBlockCount(1200 if pane == "Logcat" else 200)
                 widget.setPlainText("Awaiting workspace stream…")
             widget.setAccessibleName(f"{pane} pane for {self.device.get('name', 'Android phone')}")
+            widget.setProperty("workspace_pane", pane)
+            widget.installEventFilter(self)
             self._pane_widgets[pane] = widget
         self._render_panes()
         self.side_layout.addWidget(self.pane_host, 2)
@@ -314,7 +364,15 @@ class DeviceTile(QFrame):
         if narrow != self._last_narrow:
             self._last_narrow = narrow
             self.screen.setMinimumHeight(88 if self._compact else (96 if narrow else 145))
-            self._render_panes()
+        QTimer.singleShot(0, self._render_panes)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.FocusIn:
+            pane = watched.property("workspace_pane")
+            if pane:
+                self._focused_pane = pane
+                self.pane_focus.emit(self.device_id, pane)
+        return super().eventFilter(watched, event)
 
     def set_compact(self, compact):
         if self._compact == compact:
@@ -326,6 +384,8 @@ class DeviceTile(QFrame):
         self.body_layout.setDirection(
             QBoxLayout.Direction.LeftToRight if compact else QBoxLayout.Direction.TopToBottom
         )
+        self.body_layout.setStretch(0, 2 if compact else 4)
+        self.body_layout.setStretch(1, 5 if compact else 3)
         self.multi_btn.setText("Multi" if compact and self._multi else "Select" if compact else
                                "Multi-select on" if self._multi else "Select panes")
         self.multi_btn.setFixedWidth(48 if compact else self.multi_btn.sizeHint().width())
@@ -359,6 +419,7 @@ class DeviceTile(QFrame):
             self.side.setMinimumWidth(228)
         else:
             self.side.setMinimumWidth(0)
+        self._update_pause_button()
         self._render_panes()
 
     def _set_multi(self, enabled):
@@ -392,8 +453,11 @@ class DeviceTile(QFrame):
         chosen = [p for p in self._pane_names if p in self._selected_panes]
         # Small tiles keep one readable pane in view while retaining the other
         # pane widgets and their live state. A wide tile shows the full split.
-        if (self.width() < 520 or self._compact) and chosen:
+        if chosen and (self.width() < 520 or (self._compact and self.side.width() < 340)):
             chosen = [self._focused_pane if self._focused_pane in chosen else chosen[0]]
+        elif self._compact and len(chosen) > 2:
+            secondary = next((pane for pane in chosen if pane != self._focused_pane), chosen[0])
+            chosen = [self._focused_pane, secondary]
         # SSH remains the principal work surface; diagnostics share the row.
         for pane in chosen:
             widget = self._pane_widgets[pane]
@@ -431,8 +495,7 @@ class DeviceTile(QFrame):
         self.pause_btn.blockSignals(True)
         self.pause_btn.setChecked(bool(device.get("paused")))
         self.pause_btn.blockSignals(False)
-        self.pause_btn.setText("▶" if device.get("paused") else "Ⅱ")
-        self.pause_btn.setAccessibleName("Resume screen mirror" if device.get("paused") else "Pause screen mirror")
+        self._update_pause_button()
         mode = device.get("keyboard", "sdk")
         self.keyboard_btn.setText("⌨" if self._compact else "⌨ HID" if mode == "uhid" else "⌨")
         self.keyboard_btn.setAccessibleName("Use Android key events" if mode == "uhid" else "Use virtual HID keyboard")
@@ -456,9 +519,27 @@ class DeviceTile(QFrame):
         self.zoom_btn.setText("↙" if zoomed else "↗")
         self.zoom_btn.setAccessibleName("Return to phone grid" if zoomed else "Zoom this phone")
         self.mode_picker.setVisible(zoomed)
+        self._update_pause_button()
         self._apply_view_mode()
         self.style().unpolish(self)
         self.style().polish(self)
+
+    def set_position(self, index: int, count: int):
+        self.move_earlier_action.setEnabled(index > 0)
+        self.move_later_action.setEnabled(index + 1 < count)
+
+    def _update_pause_button(self):
+        paused = bool(self.device.get("paused"))
+        if self.property("zoomed"):
+            label = ("Resume" if paused else "Pause") if self._compact else ("Resume screen" if paused else "Pause screen")
+            self.pause_btn.setText(label)
+            self.pause_btn.setMinimumWidth(0)
+            self.pause_btn.setMaximumWidth(16777215)
+            self.pause_btn.setMinimumWidth(76 if self._compact else 122)
+        else:
+            self.pause_btn.setText("▶" if paused else "Ⅱ")
+            self.pause_btn.setFixedWidth(32 if self._compact else 40)
+        self.pause_btn.setAccessibleName("Resume screen mirror" if paused else "Pause screen mirror")
 
     def _view_mode_changed(self, index):
         self.view_mode = self.mode_picker.itemData(index)
@@ -480,19 +561,15 @@ class DeviceTile(QFrame):
         if hasattr(terminal, "feed"):
             terminal.feed(data)
         elif isinstance(terminal, QPlainTextEdit):
+            if terminal.toPlainText() == "Awaiting workspace stream…":
+                terminal.clear()
             terminal.insertPlainText(data.decode("utf-8", "replace"))
 
     def set_system(self, text):
-        self._set_text("System", text)
+        write_diagnostics(self._pane_widgets["System"], text, append=False)
 
     def append_log(self, text):
-        terminal = self._pane_widgets["Logcat"]
-        terminal.appendPlainText(text) if isinstance(terminal, QPlainTextEdit) else None
-
-    def _set_text(self, pane, text):
-        widget = self._pane_widgets[pane]
-        if isinstance(widget, QPlainTextEdit):
-            widget.setPlainText(text)
+        write_diagnostics(self._pane_widgets["Logcat"], text, append=True)
 
 
 class Dashboard(QMainWindow):
@@ -513,7 +590,14 @@ class Dashboard(QMainWindow):
         self._terminal_factory = None
         self._zoom_id: str | None = None
         self._selection: set[str] = set()
+        self.confirm_close = None
+        self._ime_saved = False
+        self._ime_previous_zoom: str | None = None
         self._build()
+        try:
+            QGuiApplication.inputMethod().visibleChanged.connect(self._input_method_visibility_changed)
+        except (AttributeError, RuntimeError):
+            pass
 
     def _build(self):
         root = QWidget()
@@ -543,6 +627,17 @@ class Dashboard(QMainWindow):
         self.synthetic_badge.setAccessibleName("Synthetic preview; no connected-device data")
         self.synthetic_badge.hide()
         barlayout.addWidget(self.synthetic_badge)
+        self.options_button = _button("Options", "Workspace options")
+        self.options_button.setAccessibleName("Workspace options")
+        self.options_menu = QMenu(self)
+        self.autostart_action = self.options_menu.addAction("Start Android Workspace at sign-in")
+        self.autostart_action.setCheckable(True)
+        self.autostart_action.triggered.connect(
+            lambda enabled: self.action.emit("", "autostart", bool(enabled))
+        )
+        self.options_button.setMenu(self.options_menu)
+        self.options_button.hide()
+        barlayout.addWidget(self.options_button)
         self.global_pause = _button("Pause visible", "Pause or resume visible screen mirrors", object_name="quiet")
         self.global_pause.clicked.connect(self._toggle_all)
         barlayout.addWidget(self.global_pause)
@@ -595,10 +690,14 @@ class Dashboard(QMainWindow):
                 tile.action.connect(self.action)
                 tile.zoom_requested.connect(self._set_zoom)
                 tile.pane_focus.connect(self._pane_focused)
+                tile.rename_requested.connect(self._edit_device)
+                tile.move_requested.connect(lambda key, step: self.action.emit(key, "move", step))
                 self.tiles[device_id] = tile
             else:
                 self.tiles[device_id].update_device(incoming[device_id])
         self._rebuild_grid(order)
+        for index, device_id in enumerate(order):
+            self.tiles[device_id].set_position(index, len(order))
         count = len(incoming)
         ready = sum(d.get("state", "ready") == "ready" for d in incoming.values())
         self.summary.setText(f"{count} device{'s' if count != 1 else ''}  ·  {ready} ready") if count else self.summary.setText("No phones connected")
@@ -630,6 +729,7 @@ class Dashboard(QMainWindow):
             tile._render_panes()
         zoom_id = preferences.get("zoom_id")
         self._zoom_id = zoom_id if zoom_id in self.tiles else None
+        self._escape.setEnabled(self._zoom_id is not None)
         self._rebuild_grid()
 
     def preferences(self) -> dict:
@@ -651,8 +751,56 @@ class Dashboard(QMainWindow):
             raise RuntimeError("Set the terminal factory before set_devices().")
         self._terminal_factory = factory
 
+    def set_autostart(self, enabled: bool | None):
+        """Show/update the optional sign-in preference menu item."""
+        visible = enabled is not None
+        self.autostart_action.setVisible(visible)
+        self.options_button.setVisible(visible)
+        if visible:
+            self.autostart_action.setChecked(bool(enabled))
+
+    def rename_device(self, device_id: str, name: str, emoji: str):
+        device = self.devices.get(device_id)
+        if not device:
+            return
+        clean_name = name.strip() or device.get("name", "Android phone")
+        clean_emoji = emoji.strip() or device.get("emoji", "📱")
+        self.action.emit(device_id, "rename", {"name": clean_name, "emoji": clean_emoji})
+
+    def _edit_device(self, device_id: str):
+        device = self.devices.get(device_id)
+        if not device:
+            return
+        dialog = RenameDialog(device.get("name", "Android phone"), device.get("emoji", "📱"), self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.rename_device(device_id, *dialog.values())
+
+    def _input_method_visibility_changed(self, visible: bool):
+        if visible:
+            if not self._ime_saved:
+                self._ime_previous_zoom = self._zoom_id
+                self._ime_saved = True
+            focused = QApplication.focusWidget()
+            tile = next((candidate for candidate in self.tiles.values()
+                         if focused is candidate or (focused and candidate.isAncestorOf(focused))), None)
+            if tile is None and QApplication.activeModalWidget() is None:
+                selected_id = self._zoom_id or next(iter(self._selection), None)
+                tile = self.tiles.get(selected_id)
+            if tile:
+                self._selection = {tile.device_id}
+                if self._zoom_id != tile.device_id:
+                    self._set_zoom(tile.device_id)
+                self.scroll.ensureWidgetVisible(tile)
+                QTimer.singleShot(0, lambda target=tile: self.scroll.ensureWidgetVisible(target))
+        elif self._ime_saved:
+            previous = self._ime_previous_zoom
+            self._ime_saved = False
+            self._ime_previous_zoom = None
+            if previous != self._zoom_id:
+                self._set_zoom(previous)
+
     def _rebuild_grid(self, order=None):
-        ids = list(order if order is not None else self.tiles)
+        ids = list(order if order is not None else self.devices)
         while self.grid.count():
             item = self.grid.takeAt(0)
             if item.widget():
@@ -703,7 +851,7 @@ class Dashboard(QMainWindow):
 
     def _set_zoom(self, device_id):
         if device_id and self._zoom_id == device_id:
-            return
+            device_id = None
         old = self._zoom_id
         self._zoom_id = device_id if device_id in self.tiles else None
         self._escape.setEnabled(self._zoom_id is not None)
@@ -720,7 +868,8 @@ class Dashboard(QMainWindow):
         self.action.emit(device_id, "pane", pane)
 
     def _toggle_all(self):
-        ready = [i for i, d in self.devices.items() if d.get("state", "ready") == "ready"]
+        ready = [i for i, d in self.devices.items() if d.get("state", "ready") == "ready"
+                 and (self._zoom_id is None or i == self._zoom_id)]
         pause = not ready or not all(self.devices[i].get("paused", False) for i in ready)
         for i in ready:
             self.action.emit(i, "pause", pause)
@@ -765,5 +914,8 @@ class Dashboard(QMainWindow):
             self.visibility_changed.emit(not self.isMinimized())
 
     def closeEvent(self, event):
+        if callable(self.confirm_close) and not self.confirm_close():
+            event.ignore()
+            return
         self.visibility_changed.emit(False)
         super().closeEvent(event)

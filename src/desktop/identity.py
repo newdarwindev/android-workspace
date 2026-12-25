@@ -101,6 +101,55 @@ class Profiles:
             save_json(self.path, combined)
             self.table = combined
 
+    def import_map(self, items):
+        """An explicit import overrides confirmed identities with a recoverable backup."""
+        items = validate(items)
+        merged = dict(self.table)
+        merged.update(items)
+        reserved = {row["emoji"] for row in items.values()}
+        used = reserved | {row["emoji"] for row in self.table.values()}
+        for key in self.table.keys() - items.keys():
+            if merged[key]["emoji"] in reserved:
+                icon = next((x for x in ICONS if x not in used), None)
+                if icon is None:
+                    raise ValueError("Free a duplicate icon before importing")
+                used.add(icon)
+                merged[key] = dict(merged[key], emoji=icon)
+        if validate(merged) == self.table:
+            return
+        if self.table:
+            from uuid import uuid4
+            save_json(self.folder / ("identities.before-" + uuid4().hex + ".json"), self.table)
+        save_json(self.path, merged)
+        self.table = merged
+
+    def rename(self, key, details):
+        if key not in self.table or not isinstance(details, dict):
+            raise ValueError("Select an enrolled phone")
+        updated = self.table.copy()
+        updated[key] = dict(details)
+        validate(updated)
+        if not updated[key]["name"].strip():
+            raise ValueError("A display name is required")
+        save_json(self.path, updated)
+        self.table = updated
+
+    def move(self, key, direction, visible):
+        if key not in self.table or direction not in (-1, 1):
+            raise ValueError("Invalid move")
+        keys = list(self.table)
+        active = [k for k in keys if k in visible]
+        if key not in active:
+            return
+        index = active.index(key) + direction
+        if not 0 <= index < len(active):
+            return
+        a, b = keys.index(key), keys.index(active[index])
+        keys[a], keys[b] = keys[b], keys[a]
+        updated = {k: self.table[k] for k in keys}
+        save_json(self.path, updated)
+        self.table = updated
+
     def assign(self, devices):
         used = {v["emoji"] for v in self.table.values()}
         new = {}
