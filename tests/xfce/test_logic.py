@@ -78,6 +78,11 @@ class Logic(unittest.TestCase):
         self.assertEqual(slot(["Term", "Test", "📱 🐼", "Other"]), 2)
         self.assertEqual(slot(["📱 📴", "Next"]), 0)
         self.assertIsNone(slot(["a", "b"]))
+        self.assertIsNone(slot(["📱 Call notes", "📱 Development"]))
+        self.assertEqual(slot(["📱 Call notes", "📱 🌻 🪐"]), 1)
+        from workspaces import available_spare
+        self.assertEqual(available_spare(["➕ Spare", "Files", "➕ Spare"], {0, 1}), 2)
+        self.assertIsNone(available_spare(["➕ Spare", "Files"], {0}))
         self.assertFalse(registry.icon_ok("bad\ntext"))
         self.assertFalse(registry.icon_ok("📴"))
         self.assertTrue(registry.icon_ok("🐿️"))

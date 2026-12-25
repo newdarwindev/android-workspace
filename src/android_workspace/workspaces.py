@@ -4,6 +4,7 @@ import fcntl
 import os
 import subprocess
 import time
+import unicodedata
 from pathlib import Path
 
 from Xlib import X, Xatom, display, protocol
@@ -39,7 +40,19 @@ def label(icons):
 
 
 def slot(names):
-    return next((i for i, n in enumerate(names) if n.startswith(ICON)), None)
+    for i, name in enumerate(names):
+        if not name.startswith(ICON + " "):
+            continue
+        suffix = name[len(ICON) + 1:]
+        if suffix and any(unicodedata.category(ch) == "So" for ch in suffix) and all(
+                ch in (" ", "\u200d") or unicodedata.category(ch) in {"So", "Sk", "Mn", "Me"}
+                for ch in suffix):
+            return i
+    return None
+
+
+def available_spare(names, occupied):
+    return next((i for i, name in enumerate(names) if name == SPARE and i not in occupied), None)
 
 
 def xf(prop, *args):
@@ -88,6 +101,19 @@ class Desktop:
         wa = self.prop("_NET_WORKAREA")
         return tuple(wa[index * 4 : index * 4 + 4] if len(wa) >= 4 * index + 4 else wa[:4])
 
+    def occupied(self):
+        # Include minimized windows. Sticky applications belong to all desktops.
+        from Xlib.error import BadWindow
+        occupied = set()
+        for xid in self.clients():
+            try:
+                value = self.prop("_NET_WM_DESKTOP", self.win(xid))
+                if len(value) and value[0] != 0xFFFFFFFF:
+                    occupied.add(int(value[0]))
+            except BadWindow:
+                continue
+        return occupied
+
     def ensure(self, name):
         target = label(name)
         names = self.names()
@@ -103,9 +129,8 @@ class Desktop:
                 raise RuntimeError("XFCE workspace configuration is still loading")
             i = slot(names)
             if i is None:
-                if SPARE in names:
-                    i = names.index(SPARE)
-                else:
+                i = available_spare(names, self.occupied())
+                if i is None:
                     if old_count >= 100:
                         raise RuntimeError("XFCE workspace limit reached")
                     i = old_count

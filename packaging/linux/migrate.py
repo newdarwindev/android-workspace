@@ -204,9 +204,10 @@ def preflight(home, *, manual_root=Path("/usr/local/lib/android-workspace"),
     sessions = attached = 0
     if tmux_probe_ok and tmux_result.returncode == 0:
         values = tmux_result.stdout.splitlines()
-        if all(value in ("0", "1") for value in values):
+        # tmux reports the number of attached clients, including both displays.
+        if all(re.fullmatch(r"[0-9]{1,6}", value) for value in values):
             sessions = len(values)
-            attached = values.count("1")
+            attached = sum(map(int, values))
         else:
             tmux_probe_ok = False
     elif tmux_probe_ok and tmux_result.returncode != 0:

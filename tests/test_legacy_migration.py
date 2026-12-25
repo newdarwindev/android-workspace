@@ -45,6 +45,13 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(result["attached_client_count"], 1)
         self.assertTrue(any("attached" in reason for reason in result["defer_reasons"]))
 
+    def test_multiple_displays_can_attach_to_the_same_tmux_session(self):
+        result = migrate.preflight(self.home, manual_root=self.manual, local_bin=self.local_bin,
+                                   runner=self.runner_for(tmux_output="0\n0\n2\n0\n"))
+        self.assertTrue(result["defer"])
+        self.assertEqual(result["tmux_session_count"], 4)
+        self.assertEqual(result["attached_client_count"], 2)
+
     def test_preflight_defers_when_state_cannot_be_checked(self):
         def unavailable(*_args, **_kwargs):
             raise FileNotFoundError("mocked")
