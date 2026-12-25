@@ -13,11 +13,50 @@ case "$DISPLAY" in :0|:0.0|:10|:10.0) echo "Refusing a likely real display; use 
 exec dbus-run-session -- bash -eu -c '
   xfconf-query -c xfwm4 -p /general/workspace_count --create -t int -s 4
   xfconf-query -c xfwm4 -p /general/workspace_names --create --force-array -t string -s "💻 Term" -t string -s "📈 Stats" -t string -s "➕ Spare" -t string -s "🎮 Other"
+
+  children=()
+  owned_live=()
+  owned_live_jobs() {
+    local snapshot pid child
+    owned_live=()
+    snapshot="$XDG_RUNTIME_DIR/.aw-xfce-jobs.$$"
+    jobs -pr > "$snapshot"
+    jobs -ps >> "$snapshot"
+    while IFS= read -r pid; do
+      for child in "${children[@]}"; do
+        if test "$pid" = "$child"; then
+          owned_live+=("$pid")
+          break
+        fi
+      done
+    done < "$snapshot"
+    rm -f -- "$snapshot"
+  }
+  signal_owned_jobs() {
+    local signal pid
+    signal=$1
+    owned_live_jobs
+    for pid in "${owned_live[@]}"; do
+      kill -"$signal" "$pid" 2>/dev/null || true
+    done
+  }
+  cleanup_children() {
+    trap - EXIT
+    local attempt
+    signal_owned_jobs TERM
+    for ((attempt = 0; attempt < 30; attempt++)); do
+      owned_live_jobs
+      test "${#owned_live[@]}" -eq 0 && return 0
+      sleep 0.05
+    done
+    signal_owned_jobs KILL
+  }
+  trap cleanup_children EXIT
+
   xfwm4 --sm-client-disable --compositor=off --vblank=off &
-  wp=$!
+  children+=("$!")
   xfsettingsd --no-daemon --sm-client-disable &
-  sp=$!
-  trap "kill $wp $sp 2>/dev/null || true" EXIT
+  children+=("$!")
   for i in {1..40};do wmctrl -d 2>/dev/null | grep -q "Spare" && break; sleep .12;done
   wmctrl -d
   /usr/bin/python3 -Bu -m unittest -v \

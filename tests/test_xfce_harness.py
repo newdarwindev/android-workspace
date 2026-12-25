@@ -5,6 +5,7 @@ import re
 import struct
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -58,6 +59,46 @@ class HarnessHelpers(unittest.TestCase):
         self.assertIn("SYSTEM  ·  SYNTHETIC SAMPLE", result.stdout)
         self.assertIn("LOGCAT  ·  SYNTHETIC SAMPLE", result.stdout)
         self.assertIn("no device connected", result.stdout)
+
+    def test_session_teardown_is_bounded_and_targets_only_owned_jobs(self):
+        session = Path(__file__).parent / "xfce" / "session.sh"
+        source = session.read_text(encoding="utf-8")
+        begin = source.index("  children=()")
+        end_marker = "  trap cleanup_children EXIT"
+        end = source.index(end_marker, begin) + len(end_marker)
+        cleanup = source[begin:end]
+        probe = f"""set -eu
+{cleanup}
+python3 -c 'import os,signal,time; from pathlib import Path; signal.signal(signal.SIGTERM, signal.SIG_IGN); Path(os.environ[\"AW_CLEANUP_READY\"]).touch(); time.sleep(5)' &
+target=$!
+for ((attempt = 0; attempt < 100; attempt++)); do
+  test -f \"$AW_CLEANUP_READY\" && break
+  sleep 0.01
+done
+test -f \"$AW_CLEANUP_READY\"
+sleep 20 &
+unrelated=$!
+children+=(\"$target\")
+cleanup_children
+kill -0 \"$unrelated\"
+exit_code=0
+wait \"$target\" 2>/dev/null || exit_code=$?
+kill -TERM \"$unrelated\" 2>/dev/null || true
+wait \"$unrelated\" 2>/dev/null || true
+test \"$exit_code\" = 137
+"""
+        with tempfile.TemporaryDirectory() as runtime:
+            environment = os.environ.copy()
+            environment["XDG_RUNTIME_DIR"] = runtime
+            environment["AW_CLEANUP_READY"] = str(Path(runtime) / "ready")
+            result = subprocess.run(
+                ["bash", "-c", probe],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                env=environment,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":
