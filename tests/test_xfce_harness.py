@@ -47,14 +47,14 @@ class HarnessHelpers(unittest.TestCase):
     def test_offline_terminal_has_canned_pane_content(self):
         script = Path(__file__).parent / "xfce" / "demo_terminal.py"
         result = subprocess.run(
-            [sys.executable, "-B", str(script), "pixel-8"],
+            [sys.executable, "-B", str(script), "pixel-3a"],
             input="pane stats\npane logs\n",
             capture_output=True,
             text=True,
             check=True,
             timeout=3,
         )
-        self.assertIn("Synthetic session: pixel-8 · Pixel 8", result.stdout)
+        self.assertIn("Synthetic session: pixel-3a · Pixel 3a", result.stdout)
         self.assertIn("SYSTEM  ·  SYNTHETIC SAMPLE", result.stdout)
         self.assertIn("LOGCAT  ·  SYNTHETIC SAMPLE", result.stdout)
         self.assertIn("no device connected", result.stdout)

@@ -38,6 +38,9 @@ def _color(value: Any, default: QColor) -> QColor:
         return QColor(_PALETTE[text])
     if text.startswith("#"):
         return QColor(text)
+    if len(text) == 6 and all(char in "0123456789abcdef" for char in text):
+        # pyte represents SGR 38;2/48;2 colors as six bare hexadecimal digits.
+        return QColor(f"#{text}")
     try:
         index = int(text)
     except ValueError:
@@ -327,10 +330,15 @@ class Terminal(QWidget):
             else:
                 self.input_bytes.emit(sequences[key])
             return
-        if mods & Qt.KeyboardModifier.ControlModifier and event.text():
-            char = event.text().upper()
-            if len(char) == 1 and "@" <= char <= "_":
-                self.input_bytes.emit(bytes((ord(char) & 0x1F,)))
+        if mods & Qt.KeyboardModifier.ControlModifier:
+            if Qt.Key.Key_A <= key <= Qt.Key.Key_Z:
+                self.input_bytes.emit(bytes((key - Qt.Key.Key_A + 1,)))
+                return
+            if len(event.text()) == 1 and event.text() in "@[\\]^_":
+                self.input_bytes.emit(bytes((ord(event.text()) & 0x1F,)))
+                return
+            if key == Qt.Key.Key_Space:
+                self.input_bytes.emit(b"\x00")
                 return
         if event.text() and not (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier)):
             self.input_bytes.emit(event.text().encode("utf-8"))
