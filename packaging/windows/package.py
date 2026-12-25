@@ -18,7 +18,7 @@ PRODUCT = "Android Workspace"
 ARCH = "x86_64"
 BLOCKED_NAMES = {
     "adbkey", "adbkey.pub", "known_hosts", "id_rsa", "id_ed25519",
-    "devices.json", "wireless.json",
+    "devices.json", "wireless.json", "identities.json", "dashboard.json", "window.json",
 }
 BLOCKED_DIRS = {".android", ".ssh", "pairing", "pairings", "credentials"}
 
@@ -119,42 +119,34 @@ def nsis_quote(value):
 def write_payload_include(path, files):
     lines = []
     dirs = {"."}
-    manifest = "|" + "|".join(rel.replace("/", "\\") for _, rel in files) + "|"
+    # A full runtime exceeds the NSIS line and registry string limits.
+    for _, rel in files:
+        nsis_quote(rel)
+        dirs.update(p.as_posix() for p in PurePosixPath(rel).parents if p.as_posix() != ".")
+    reg = r'"Software\Microsoft\Windows\CurrentVersion\Uninstall\AndroidWorkspace\Payload"'
+    record = ["!macro RegisterPayload", "DeleteRegKey SHCTX " + reg]
     lines.append("!macro PreflightPayload")
-    parent_paths = sorted({PurePosixPath(rel).parent.as_posix() for _, rel in files if PurePosixPath(rel).parent.as_posix() != "."})
-    for index, parent in enumerate(parent_paths):
-        dest = parent.replace("/", "\\")
-        label = "payload_dir_safe_{}".format(index)
-        lines.extend([
-            'IfFileExists "$INSTDIR\\' + dest + '\\." 0 ' + label,
-            '  ${StrStr} $0 "$OldOwnedPayload" "|' + dest + '\\"',
-            '  ${If} $KnownInstall != 1',
-            '    MessageBox MB_ICONSTOP "An existing app directory is not registered as Android Workspace-owned. No files were changed."',
-            '    Abort',
-            '  ${EndIf}',
-            '  ${If} $0 == ""',
-            '    MessageBox MB_ICONSTOP "An existing app directory is not registered as Android Workspace-owned. No files were changed."',
-            '    Abort',
-            '  ${EndIf}',
-            label + ':',
-        ])
-    for index, (_, rel) in enumerate(files):
+    entries = [("dir", d) for d in sorted(dirs - {"."})] + [("file", f) for _, f in files]
+    for index, (kind, rel) in enumerate(entries):
         dest = rel.replace("/", "\\")
-        label = "payload_safe_{}".format(index)
+        marker = hashlib.sha256((kind + ":" + rel.casefold()).encode("utf-8")).hexdigest()
+        key = reg + ' "' + marker + '"'
+        label = f"payload_{kind}_safe_{index}"
+        if kind == "dir":
+            dest += "\\."
         lines.extend([
             'IfFileExists "$INSTDIR\\' + dest + '" 0 ' + label,
-            '  ${StrStr} $0 "$OldOwnedPayload" "|' + dest + '|"',
+            '  ClearErrors',
+            '  ReadRegDWORD $0 SHCTX ' + key,
             '  ${If} $KnownInstall != 1',
-            '    MessageBox MB_ICONSTOP "An existing app file is not registered as Android Workspace-owned. No files were changed."',
-            '    Abort',
-            '  ${EndIf}',
-            '  ${If} $0 == ""',
-            '    MessageBox MB_ICONSTOP "An existing app file is not registered as Android Workspace-owned. No files were changed."',
+            '  ${OrIf} $0 != 1',
+            '    MessageBox MB_ICONSTOP "An existing item does not belong to Android Workspace. No files were changed." /SD IDOK',
             '    Abort',
             '  ${EndIf}',
             label + ':',
         ])
-    lines.extend(["!macroend", '!define NEW_PAYLOAD_MANIFEST ' + nsis_quote(manifest), "!macro InstallPayload"])
+        record.append('WriteRegDWORD SHCTX ' + key + ' 1')
+    lines.extend(["!macroend", *record, "!macroend", "!macro InstallPayload"])
     for source, rel in files:
         parent = PurePosixPath(rel).parent.as_posix()
         if parent != ".":

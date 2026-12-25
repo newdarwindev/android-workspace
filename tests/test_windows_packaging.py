@@ -111,15 +111,26 @@ class WindowsPackagingTests(unittest.TestCase):
         package.write_payload_include(include, files)
         content = include.read_text(encoding="utf-8")
         self.assertIn("!macro PreflightPayload", content)
-        self.assertIn('IfFileExists "$INSTDIR\\runtime\\." 0 payload_dir_safe_0', content)
-        self.assertIn('${StrStr} $0 "$OldOwnedPayload" "|runtime\\"', content)
-        self.assertIn('${StrStr} $0 "$OldOwnedPayload" "|runtime\\helper.dll|"', content)
-        self.assertIn('!define NEW_PAYLOAD_MANIFEST "|AndroidWorkspace.exe|runtime\\helper.dll|runtime.dll|"', content)
+        self.assertIn('payload_dir_safe_0', content)
+        self.assertIn('IfFileExists "$INSTDIR\\runtime\\."', content)
+        self.assertIn('!macro RegisterPayload', content)
+        self.assertIn('ReadRegDWORD $0 SHCTX', content)
+        self.assertIn('WriteRegDWORD SHCTX', content)
+        self.assertIn(hashlib.sha256(b"file:runtime/helper.dll").hexdigest(), content)
+        self.assertNotIn("NEW_PAYLOAD_MANIFEST", content)
         self.assertIn('File "/oname=AndroidWorkspace.exe"', content)
         self.assertIn('Delete "$INSTDIR\\runtime\\helper.dll"', content)
         self.assertIn('RMDir "$INSTDIR\\runtime"', content)
         self.assertNotIn('RMDir /r', content)
         self.assertNotIn("LOCALAPPDATA", content)
+
+    def test_full_size_payload_keeps_nsis_lines_bounded(self):
+        entries = [(self.payload / "runtime.dll", f"runtime/module/{i}.py") for i in range(1400)]
+        include = self.root / "payload.nsh"
+        package.write_payload_include(include, entries)
+        lines = include.read_text().splitlines()
+        self.assertLess(max(map(len, lines)), 1024)
+        self.assertEqual(sum(line.startswith("WriteRegDWORD SHCTX") for line in lines), 1402)
 
     def test_payload_paths_with_spaces_are_quoted_for_nsis_and_zip(self):
         spaced = self.root / "payload with spaces"
@@ -147,9 +158,8 @@ class WindowsPackagingTests(unittest.TestCase):
         self.assertIn('DeleteRegKey HKLM', content)
         self.assertIn('DeleteRegKey HKCU', content)
         self.assertIn("The selected install directory already exists and is not owned", content)
-        self.assertIn('ReadRegStr $OldOwnedPayload HKCU', content)
-        self.assertIn('ReadRegStr $OldOwnedPayload HKLM', content)
-        self.assertIn('"OwnedPayload" "${NEW_PAYLOAD_MANIFEST}"', content)
+        self.assertIn("!insertmacro RegisterPayload", content)
+        self.assertNotIn("OldOwnedPayload", content)
         self.assertNotIn("InstallDirRegKey", content)
         self.assertIn('IfFileExists "$INSTDIR\\." 0 preflight_install_fresh', content)
         self.assertIn("StartMenuShortcutOwned", content)
