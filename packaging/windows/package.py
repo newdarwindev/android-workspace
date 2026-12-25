@@ -194,6 +194,7 @@ def build(args):
             "-DVERSION_FILE=" + ".".join(str(p) for p in parts) + ".0",
             "-DPAYLOAD_INCLUDE=" + str(include),
             "-DOUTPUT_FILE=" + str(setup_tmp),
+            "-DAPP_ICON=" + str(script.resolve().parents[2] / "assets/android-workspace.ico"),
             str(script),
         ]
         subprocess.run(command, check=True)

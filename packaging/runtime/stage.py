@@ -319,7 +319,13 @@ def write_windows_launcher(payload: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="aw-launcher-") as td:
         source = Path(td) / "launcher.c"
         source.write_text(win_launcher_source(), encoding="utf-8")
-        subprocess.run([compiler, "-Os", "-s", "-municode", "-mwindows", "-Wl,--no-insert-timestamp", str(source), "-o", str(payload / "AndroidWorkspace.exe")], check=True)
+        resource = Path(td) / "resources.rc"
+        icon = ROOT / "assets/android-workspace.ico"
+        resource.write_text('1 ICON "' + icon.as_posix() + '"\n', encoding="utf-8")
+        obj = Path(td) / "icon.o"
+        subprocess.run(["x86_64-w64-mingw32-windres", str(resource), "-O", "coff", "-o", str(obj)], check=True)
+        subprocess.run([compiler, "-Os", "-s", "-municode", "-mwindows", "-Wl,--no-insert-timestamp",
+                        str(source), str(obj), "-o", str(payload / "AndroidWorkspace.exe")], check=True)
 
 
 def write_notices(payload: Path, wheels: list[Path], target: str) -> None:

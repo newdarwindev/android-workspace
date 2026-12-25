@@ -193,7 +193,7 @@ def main():
     require(not out.exists() and ROOT not in out.parents, "Use a new output folder outside the checkout")
     with tempfile.TemporaryDirectory(prefix="workspace-build-") as job:
         working = Path(job)
-        os.environ.update(TMPDIR=job, GOPROXY="off", GOTOOLCHAIN="local", GOMAXPROCS="4", JOBS="4",
+        os.environ.update(TMPDIR=job, AW_CONTAINER_BUILD="1", GOPROXY="off", GOTOOLCHAIN="local", GOMAXPROCS="4", JOBS="4",
                           PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
         build_runtimes(working, cache, args.version)
         screenshots = run_tests(working, working / "synthetic")

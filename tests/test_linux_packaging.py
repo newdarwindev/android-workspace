@@ -165,8 +165,10 @@ class LinuxPackagingTests(unittest.TestCase):
         self.assertNotIn("pipewire", metadata)
         self.assertNotIn("host", metadata)
         self.assertTrue((appdir / "files/bin/android-workspace").is_file())
-        icon_path = appdir / "files/share/icons/hicolor/scalable/apps" / (linux_package.APP_ID + ".svg")
+        icon_path = appdir / "files/share/icons/hicolor/256x256/apps" / (linux_package.APP_ID + ".png")
         self.assertTrue(icon_path.is_file())
+        self.assertEqual(icon_path.read_bytes(), (ROOT / "assets/android-workspace.png").read_bytes())
+        self.assertNotIn("--disable-sandbox", metadata)
 
     def test_flatpak_export_and_bundle_commands_are_used(self):
         with mock.patch.object(linux_package.shutil, "which", return_value="flatpak"), \

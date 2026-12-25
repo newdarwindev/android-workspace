@@ -28,14 +28,7 @@ LEGACY_ENTRYPOINTS = {
 }
 BLOCKED_DIRS = {".android", ".ssh", "pairing", "pairings", "credentials"}
 BLOCKED_FILES = {"adbkey", "adbkey.pub", "known_hosts", "id_rsa", "id_ed25519"}
-ICON = '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-<rect x="8" y="8" width="112" height="112" rx="25" fill="#17324d"/>
-<rect x="27" y="23" width="74" height="82" rx="12" fill="#e9f3fb"/>
-<rect x="34" y="31" width="60" height="52" rx="5" fill="#5ac8a7"/>
-<path d="M44 70 57 56l10 9 9-13 10 18z" fill="#17324d"/>
-<circle cx="64" cy="94" r="4" fill="#17324d"/>
-<path d="M42 18 34 9m52 9 8-9" stroke="#e9f3fb" stroke-width="5" stroke-linecap="round"/>
-</svg>\n'''
+ICON = (Path(__file__).resolve().parents[2] / "assets/android-workspace.svg").read_text(encoding="utf-8")
 
 
 def fail(message):
@@ -277,9 +270,9 @@ def write_flatpak_tree(root, payload, files, version, appdir):
     (appdir / "files/share/applications").mkdir(parents=True, exist_ok=True)
     desktop = appdir / "files/share/applications" / (APP_ID + ".desktop")
     desktop.write_text("""[Desktop Entry]\nType=Application\nName=Android Workspace\nComment=Show Android screens and terminal sessions\nExec=android-workspace\nIcon=io.github.newdarwindev.AndroidWorkspace\nTerminal=false\nCategories=Utility;\nStartupNotify=true\n""", encoding="utf-8")
-    icon = appdir / "files/share/icons/hicolor/scalable/apps" / (APP_ID + ".svg")
+    icon = appdir / "files/share/icons/hicolor/256x256/apps" / (APP_ID + ".png")
     icon.parent.mkdir(parents=True, exist_ok=True)
-    icon.write_text(ICON, encoding="utf-8")
+    shutil.copyfile(root / "assets/android-workspace.png", icon)
 
 
 def make_flatpak(root, payload, files, version, output):
@@ -293,7 +286,13 @@ def make_flatpak(root, payload, files, version, output):
         write_flatpak_tree(root, payload, files, version, appdir)
         repo = temp / "repo"
         subprocess.run([flatpak, "build-finish", "--command=android-workspace", str(appdir)], check=True)
-        subprocess.run([flatpak, "build-export", "--arch=x86_64", str(repo), str(appdir), "stable"], check=True)
+        # Only the checked-in PNG enters this validator. No new namespaces or elevated
+        # privileges are available inside the already isolated release container.
+        validator = []
+        if os.environ.get("AW_CONTAINER_BUILD") == "1" and Path("/.dockerenv").is_file():
+            validator = ["--disable-sandbox"]
+        subprocess.run([flatpak, "build-export", *validator, "--arch=x86_64",
+                        str(repo), str(appdir), "stable"], check=True)
         tmp_bundle = temp / output.name
         subprocess.run([flatpak, "build-bundle", str(repo), str(tmp_bundle), APP_ID, "stable"], check=True)
         if not tmp_bundle.is_file() or not tmp_bundle.stat().st_size:

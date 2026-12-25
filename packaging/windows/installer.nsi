@@ -18,7 +18,7 @@ ShowUninstDetails show
 !include "${PAYLOAD_INCLUDE}"
 
 !define MUI_ABORTWARNING
-!define MUI_ICON "${NSISDIR}\Contrib\Graphics\Icons\modern-install.ico"
+!define MUI_ICON "${APP_ICON}"
 !define MUI_UNICON "${NSISDIR}\Contrib\Graphics\Icons\modern-uninstall.ico"
 !define MUI_WELCOMEPAGE_TITLE "Android Workspace ${PRODUCT_VERSION}"
 !define MUI_WELCOMEPAGE_TEXT "Install Android Workspace for your Windows account, or choose an all-users installation. App settings and local pairing data stay in your account's Local AppData."
