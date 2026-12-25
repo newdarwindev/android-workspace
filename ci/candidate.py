@@ -85,7 +85,7 @@ def build_runtimes(working, cache, version):
         payload = working / target
         run("python3", "-B", "packaging/runtime/stage.py", "--target", target, "--cache", cache / "runtime",
             "--helpers", helpers, "--server", cache / materials.SCRCPY, "--decoder-dir", decoder,
-            "--version", version, "--output", payload)
+            "--version", version, "--revision", git("rev-parse", "HEAD"), "--output", payload)
         check_sources(working, payload)
 
 
@@ -168,6 +168,8 @@ def records(output, working, cache, version, revision, event, screenshots):
         "actor_id": int(os.environ.get("GITHUB_ACTOR_ID", 0)),
         "toolchain": c.digest(tools) if tools.is_file() else None,
         "windows_signature": "unsigned", "artifacts": packages,
+        "payload_manifests": {target: c.digest(working / target / "components.json")
+                              for target in ("linux", "windows")},
         "files": [c.file_info(output / p) for p in packages.values()],
         "additional": {name: c.digest(output / name) for name in c.SUPPLEMENTAL if name != "build.json"},
         "synthetic": screenshots,

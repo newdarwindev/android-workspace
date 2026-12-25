@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import collections
+import datetime as dt
 import json
 import secrets
 import time
@@ -11,6 +12,7 @@ from . import __version__
 from .bridge import LocalDevices, ensure_server, select_devices
 from .identity import save_json
 from .session import Session
+from .payload import installed
 
 
 def publish(data, destination):
@@ -76,7 +78,8 @@ class Probe:
                 (self.after if self.resumed_at else self.first)[i] = True
             if self.ready_since is not None:
                 for area, status in group.state.copy().items():
-                    if status == "Retrying" and self.prior.get((i, area)) != status:
+                    if (status in {"Retrying", "Disconnected", "Stopped"}
+                            and self.prior.get((i, area)) != status):
                         self.drops += 1
                         self.errors[area] += 1
                     self.prior[i, area] = status
@@ -109,6 +112,8 @@ def verify(destination: Path | None, seconds=10):
         raise ValueError("Invalid stability period")
     if destination is not None and (destination.exists() or destination.is_symlink()):
         raise ValueError("Refusing to overwrite a verification report")
+    payload = installed()
+    started = dt.datetime.now(dt.timezone.utc)
     ensure_server()
     local = LocalDevices()
     # Platform Tools can announce readiness before the first USB transport appears.
@@ -119,7 +124,8 @@ def verify(destination: Path | None, seconds=10):
             break
         time.sleep(1)
     result = {"schema": 1, "version": __version__, "phones": min(2, len(selected)),
-              "kind": "live-probe", "status": "pending", "seconds": 0}
+              "kind": "live-probe", "status": "pending", "seconds": 0,
+              "started_utc": started.isoformat(), "payload": payload}
     if len(selected) < 2:
         publish(result, destination)
         return 2
@@ -138,11 +144,15 @@ def verify(destination: Path | None, seconds=10):
             elif time.monotonic() - probe.time > 100:
                 break
             time.sleep(0.06)
+        result["finished_utc"] = dt.datetime.now(dt.timezone.utc).isoformat()
         result["checks"] = probe.checks()
         result["unexpected_drops"] = probe.drops
+        if not all(all(s.state.get(area) == "Live" for area in ("Screen", "SSH", "System", "Logcat"))
+                   for s in probe.groups):
+            result["unexpected_drops"] += 1
         result["connections"] = ["Wi-Fi" if s.phone.wifi else "USB" for s in probe.groups]
         result["status"] = ("passed" if all(result["checks"].values())
-                            and result["seconds"] >= seconds and probe.drops == 0 else "failed")
+                            and result["seconds"] >= seconds and result["unexpected_drops"] == 0 else "failed")
     finally:
         probe.stop()
     publish(result, destination)

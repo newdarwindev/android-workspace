@@ -140,12 +140,15 @@ def check_desktop(app, report=None):
     from PySide6.QtCore import QTimer
     from . import __version__, synthetic
     from .live import publish
+    from .payload import installed
+    import datetime as dt
     from .ui import Dashboard
 
     name = app.platformName().lower()
     result = {"schema": 1, "version": __version__, "kind": "desktop",
               "backend": name if name in ("windows", "xcb", "wayland", "wayland-egl") else "other",
-              "status": "pending"}
+              "status": "pending", "payload": installed(),
+              "started_utc": dt.datetime.now(dt.timezone.utc).isoformat()}
     if result["backend"] == "other":
         publish(result, report)
         return 2

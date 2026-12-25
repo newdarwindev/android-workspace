@@ -427,6 +427,9 @@ def trim_qt(site: Path, target: str) -> None:
 
 
 def build(args: argparse.Namespace) -> Path:
+    revision = getattr(args, "revision", None)
+    if revision is not None and not re.fullmatch("[0-9a-f]{40}", revision):
+        raise ValueError("Expected the full commit for the runtime manifest")
     payload = args.output.resolve()
     if payload.exists() and any(payload.iterdir()):
         raise ValueError("output must be empty or not yet exist")
@@ -451,7 +454,7 @@ def build(args: argparse.Namespace) -> Path:
     for path in sorted(payload.rglob("*")):
         if path.is_file():
             files.append({"path": path.relative_to(payload).as_posix(), "size": path.stat().st_size, "sha256": sha256(path)})
-    (payload / "components.json").write_text(json.dumps({"schema_version": 1, "version": args.version, "target": args.target, "architecture": "x86_64", "python": LINUX_PYTHON["filename"] if args.target == "linux" else WINDOWS_PYTHON_VERSION, "wheel_lock": "packaging/runtime/wheels.lock.json", "files": files}, indent=2, sort_keys=True) + "\n")
+    (payload / "components.json").write_text(json.dumps({"schema_version": 1, "version": args.version, "revision": revision, "target": args.target, "architecture": "x86_64", "python": LINUX_PYTHON["filename"] if args.target == "linux" else WINDOWS_PYTHON_VERSION, "wheel_lock": "packaging/runtime/wheels.lock.json", "files": files}, indent=2, sort_keys=True) + "\n")
     return payload
 
 
@@ -464,6 +467,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--server", type=Path, required=True)
     parser.add_argument("--decoder-dir", type=Path, required=True)
     parser.add_argument("--version", required=True)
+    parser.add_argument("--revision")
     args = parser.parse_args(argv)
     try:
         print(build(args))
