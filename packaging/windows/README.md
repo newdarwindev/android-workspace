@@ -43,8 +43,8 @@ created only if its path is free. Uninstall removes only shortcuts recorded as
 installer-created and removes the Start menu directory only if it created that
 directory and it is empty.
 
-Installed settings and local pairing material belong under the current
-Windows user's `%LOCALAPPDATA%\AndroidWorkspace` directory. They are outside
+Installed settings live in the current Windows user's
+`%LOCALAPPDATA%\Android Workspace\Profile` directory. ADB pairing stays local. They are outside
 the installation directory. The portable package metadata reserves
 `%LOCALAPPDATA%\AndroidWorkspace\Portable` for a separate portable settings
 area; the runtime must use that path when launched in portable mode. Neither

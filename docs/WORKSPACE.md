@@ -1,6 +1,6 @@
 # Android Workspace on XFCE
 
-Open **Android Workspace** from the application menu or run `android-workspace`. It starts automatically at XFCE login. Workspace 3 shows `📱 📴` while waiting and one saved emoji per connected phone. Both desktops share the same phone sessions.
+Open **Android Workspace** from the application menu or run `android-workspace`. The XFCE autostart entry can launch it at login. The selected phone workspace shows `📱 📴` while waiting and one saved emoji per connected phone. Both desktops share the same phone sessions.
 
 The model names are examples. The icons below are fictional.
 
@@ -13,7 +13,7 @@ The model names are examples. The icons below are fictional.
 
 ## Use either desktop
 
-Open workspace 3 on either desktop or press the **play** icon in a terminal to move the mirrors there. Only one desktop streams at a time. The other gives the full workspace to the terminals. When both desktops leave workspace 3, the app stops all its screen streams. Reopen workspace 3 to restart them. The SSH, system and log panes stay connected in the meantime.
+Open the phone workspace on either desktop or press the **play** icon in a terminal to move the mirrors there. Only one desktop streams at a time. The other gives the full workspace to the terminals. When both desktops leave the phone workspace, the app stops all its screen streams. Reopen the phone workspace to restart them. The SSH, system and log panes stay connected in the meantime.
 
 The windows tile edge to edge below the XFCE panel. On a 1920-pixel-wide display, four landscape phones form four columns, each with its mirror above its terminal. Portrait mirrors usually sit beside the terminal. A rotated phone can stay above its terminal in a narrow column. Video keeps its aspect ratio inside the frame. Pausing a mirror gives its space to its terminal until you resume it. Maximizing a mirror or using fullscreen suspends placement for that window until you restore it.
 
