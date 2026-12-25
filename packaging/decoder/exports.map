@@ -1,0 +1,7 @@
+AWDECODE_1 {
+    global:
+        aw_open;
+        aw_decode;
+        aw_close;
+    local: *;
+};
