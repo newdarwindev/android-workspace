@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path, PurePosixPath
 import shutil
 import struct
@@ -255,6 +256,11 @@ def copy_decoder(payload: Path, decoder_dir: Path, target: str) -> None:
             raise ValueError(f"decoder directory contains an unsupported file: {source}")
         name = source.name.lower()
         is_binary = name.endswith(suffix) or (suffix == ".so" and ".so." in name)
+        if is_binary and target == "linux":
+            # Reject a host-built decoder that would fail to load inside the Flatpak.
+            versions = re.findall(rb"GLIBC_(\d+)\.(\d+)(?:\.\d+)?\x00", source.read_bytes())
+            if any((int(major), int(minor)) > (2, 39) for major, minor in versions):
+                raise ValueError("Rebuild the video decoder on the glibc 2.39 release image")
         is_license = name.startswith(("license", "copying", "notice", "patents"))
         if not is_binary and not is_license and name not in {"ffmpeg-credits", "ffmpeg-license.md", "build-metadata.txt"}:
             raise ValueError(f"decoder directory contains an unexpected file: {source}")

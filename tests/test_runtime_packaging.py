@@ -88,6 +88,17 @@ class RuntimePackagingTests(unittest.TestCase):
             self.assertEqual((payload / "decoder/libawdecode.so.1").read_bytes(), b"ELF")
             self.assertEqual((payload / "decoder/LICENSE").read_text(), "LGPL-2.1")
 
+    def test_decoder_staging_rejects_newer_host_glibc(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            decoder = root / "decoder-build"
+            decoder.mkdir()
+            (decoder / "awdecode.so").write_bytes(b"\x7fELF\x00GLIBC_2.39\x00GLIBC_2.43\x00")
+            (decoder / "LICENSE").write_text("LGPL")
+            (root / "payload").mkdir()
+            with self.assertRaisesRegex(ValueError, "glibc 2.39"):
+                stage.copy_decoder(root / "payload", decoder, "linux")
+
     def test_decoder_staging_rejects_build_sources(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
