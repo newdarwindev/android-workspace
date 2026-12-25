@@ -67,7 +67,8 @@ jobs:
       github.actor_id == '329000935' &&
       github.triggering_actor == 'newdarwindev' &&
       github.ref_type == 'tag' && github.ref_protected &&
-      github.event.repository.visibility == 'public'
+      github.event.repository.visibility == 'public' &&
+      !startsWith(github.ref_name, 'v-pages-')
     runs-on: [self-hosted, Linux, X64, android-workspace, 'aw-${{ github.run_id }}-${{ github.run_attempt }}']
     timeout-minutes: 220
     permissions:
@@ -105,6 +106,50 @@ jobs:
           set -euo pipefail
           python3 -B -m ci.publish release --version "${GITHUB_REF_NAME#v}" --revision "$GITHUB_SHA" \
             --root "$HOME/import" --output "$HOME/export/publication"
+      - name: Deploy GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  pages:
+    name: pages
+    if: >-
+      github.repository == 'newdarwindev/android-workspace' &&
+      github.repository_owner_id == '329000935' &&
+      github.event_name == 'push' && github.event.created &&
+      !github.event.deleted && !github.event.forced &&
+      github.actor_id == '329000935' &&
+      github.triggering_actor == 'newdarwindev' &&
+      github.ref_type == 'tag' && github.ref_protected &&
+      github.event.repository.visibility == 'public' &&
+      startsWith(github.ref_name, 'v-pages-')
+    runs-on: [self-hosted, Linux, X64, android-workspace, 'aw-${{ github.run_id }}-${{ github.run_attempt }}']
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check out the protected revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the reviewed homepage against the published site
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v-pages-}"
+          python3 -B -m ci.pages deploy --version "${version%-*}" --revision "$GITHUB_SHA" \
+            --source "$HOME/import/publication/site" --output "$HOME/export/publication/site"
+      - name: Stage the Pages site
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: /home/runner/export/publication/site
+          retention-days: 1
       - name: Deploy GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

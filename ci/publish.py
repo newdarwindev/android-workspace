@@ -117,9 +117,7 @@ def approve(root, out, expected):
     require(c.digest(dest) == expected, "Review is not in canonical form")
 
 
-def protected_tag(root, version, revision, env):
-    c.check_ref(version, revision)
-    tag = "v" + version
+def protected_subject(tag, revision, env):
     require(env.get("GITHUB_REPOSITORY") == c.REPOSITORY and env.get("GITHUB_EVENT_NAME") == "push"
             and env.get("GITHUB_ACTOR_ID") == str(c.OWNER) and env.get("GITHUB_TRIGGERING_ACTOR") ==
             c.REPOSITORY.split("/")[0] and env.get("GITHUB_REF_PROTECTED") == "true"
@@ -132,8 +130,13 @@ def protected_tag(root, version, revision, env):
     ref = "refs/tags/" + tag
     require(git("rev-parse", ref + "^{commit}") == revision and git("cat-file", "-t", ref) == "tag",
             "Expected an annotated tag for the reviewed commit")
-    require(git("for-each-ref", "--format=%(contents:subject)", ref)
-            == "Android Workspace " + version + " " + c.digest(root / "approval.json"),
+    return git("for-each-ref", "--format=%(contents:subject)", ref)
+
+
+def protected_tag(root, version, revision, env):
+    c.check_ref(version, revision)
+    subject = protected_subject("v" + version, revision, env)
+    require(subject == "Android Workspace " + version + " " + c.digest(root / "approval.json"),
             "Tag does not authorize this evidence")
     approved = c.load(root / "approval.json")
     require(approved["version"] == version and approved["revision"] == revision,

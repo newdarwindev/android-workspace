@@ -18,7 +18,7 @@ from ci.contracts import require
 
 BASE = "repos/" + c.REPOSITORY
 WORKFLOW = ".github/workflows/release.yml"
-ROLES = {"candidate": "workflow_dispatch", "publish": "push"}
+ROLES = {"candidate": "workflow_dispatch", "publish": "push", "pages": "push"}
 IMAGE = re.compile("sha256:[0-9a-f]{64}")
 
 
@@ -40,11 +40,27 @@ def git(*args):
     return subprocess.check_output(["git", *args], cwd=c.ROOT, text=True).strip()
 
 
+def expected_ref(mode, version, revision):
+    c.check_ref(version, revision)
+    require(mode in ROLES, "Unsupported release job")
+    if mode == "candidate":
+        return "main"
+    if mode == "pages":
+        return f"v-pages-{version}-{revision[:12]}"
+    return "v" + version
+
+
+def expected_title(mode, version, revision):
+    if mode == "candidate":
+        return "Candidate " + version
+    return "Publish " + expected_ref(mode, version, revision)
+
+
 def validate_run(run, mode, version, revision):
     c.check_ref(version, revision)
     require(mode in ROLES and run.get("path") == WORKFLOW and run.get("event") == ROLES[mode],
             "Unexpected release workflow")
-    require(run.get("head_branch") == ("main" if mode == "candidate" else "v" + version)
+    require(run.get("head_branch") == expected_ref(mode, version, revision)
             and run.get("head_sha") == revision, "Expected the reviewed revision")
     for key in ("actor", "triggering_actor"):
         require(run.get(key, {}).get("id") == c.OWNER, "Expected the repository owner's run")
@@ -52,8 +68,7 @@ def validate_run(run, mode, version, revision):
         require(run.get(key, {}).get("full_name") == c.REPOSITORY, "Unexpected repository")
     require(type(run.get("id")) is int and run["id"] > 0 and type(run.get("run_attempt")) is int
             and run["run_attempt"] > 0, "Invalid run identifiers")
-    expected_title = ("Candidate " if mode == "candidate" else "Publish v") + version
-    require(run.get("display_title") == expected_title, "Wrong requested version")
+    require(run.get("display_title") == expected_title(mode, version, revision), "Wrong requested version")
     return f'{run["id"]}-{run["run_attempt"]}'
 
 
@@ -68,7 +83,7 @@ def queued_run(number, mode, version, revision):
         run = api(path)
         # Immediately after dispatch GitHub can return a placeholder display title.
         # Never request a JIT configuration until the run and job agree.
-        expected = ("Candidate " if mode == "candidate" else "Publish v") + version
+        expected = expected_title(mode, version, revision)
         if attempt < 5 and run.get("display_title") != expected:
             time.sleep(3)
             continue
@@ -98,9 +113,9 @@ def owner_preflight(mode, version, revision):
             "Use a clean, reviewed local checkout of this revision")
     require(api(BASE + "/git/ref/heads/main")["object"]["sha"] == revision,
             "Candidate must match the reviewed default branch")
-    if mode == "publish":
+    if mode in ("publish", "pages"):
         require(repo["visibility"] == "public", "Public release settings have not been verified")
-        require(api(BASE + "/commits/v" + version)["sha"] == revision,
+        require(api(BASE + "/commits/" + expected_ref(mode, version, revision))["sha"] == revision,
                 "Version tag does not point to this revision")
     return repo
 
@@ -119,7 +134,7 @@ def supervise(mode, job, revision, image):
     runner_name = "aw-" + secrets.token_hex(8)
     here = Path(__file__).resolve().with_name("job.sh")
     roller = ["bash", str(here), mode, job, image]
-    if mode == "publish":
+    if mode in ("publish", "pages"):
         roller.append(revision)
     request = {"name": runner_name, "runner_group_id": 1, "labels": labels(job), "work_folder": "_work"}
     ready = api(BASE + "/actions/runners/generate-jitconfig", request)

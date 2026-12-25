@@ -26,6 +26,18 @@ class JobAuthorization(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 operate.validate_run(dict(dispatch(), **{key: value}), "candidate", "1.0.0", "a" * 40)
 
+    def test_website_tag_is_separate_from_package_promotion(self):
+        revision = "a" * 40
+        name = "v-pages-1.0.0-preview.1-" + revision[:12]
+        run = dict(dispatch(), head_branch=name, event="push", display_title="Publish " + name)
+        self.assertEqual(operate.validate_run(run, "pages", "1.0.0-preview.1", revision), "32-1")
+        with self.assertRaises(ValueError):
+            operate.validate_run(run, "publish", "1.0.0-preview.1", revision)
+        for field, value in (("actor", {}), ("triggering_actor", {}), ("event", "workflow_dispatch"),
+                             ("head_branch", "v1.0.0-preview.1"), ("head_branch", name[:-1] + "b")):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                operate.validate_run(dict(run, **{field: value}), "pages", "1.0.0-preview.1", revision)
+
     def test_attempt_bound_labels_and_single_job(self):
         job = {"labels": operate.labels("32-1"), "status": "queued", "name": "candidate",
                "head_sha": "a" * 40, "run_id": 32}
@@ -48,12 +60,19 @@ class JobAuthorization(unittest.TestCase):
         workflow = (c.ROOT / operate.WORKFLOW).read_text()
         for disallowed in ("pull_request", "issue_comment", "workflow_call", "schedule:", "branches:"):
             self.assertNotIn(disallowed, workflow)
-        self.assertEqual(workflow.count("github.actor_id == '329000935'"), 2)
+        self.assertEqual(workflow.count("github.actor_id == '329000935'"), 3)
         self.assertIn("github.ref_protected", workflow)
         self.assertIn("github.event.created", workflow)
-        self.assertEqual(workflow.count("aw-" + "$" + "{{ github.run_id }}-" + "$" + "{{ github.run_attempt }}"), 2)
+        self.assertEqual(workflow.count("aw-" + "$" + "{{ github.run_id }}-" + "$" + "{{ github.run_attempt }}"), 3)
         actions = re.findall(r"uses: (\S+)", workflow)
-        self.assertEqual(len(actions), 4)
+        self.assertEqual(len(actions), 7)
+        release, refresh = workflow.split("\n  pages:\n")
+        self.assertIn("!startsWith(github.ref_name, 'v-pages-')", release)
+        self.assertIn("startsWith(github.ref_name, 'v-pages-')", refresh)
+        self.assertIn("contents: read", refresh)
+        self.assertNotIn("contents: write", refresh)
+        self.assertNotIn("ci.publish release", refresh)
+        self.assertIn("ci.pages deploy", refresh)
         for ref in actions:
             self.assertRegex(ref, r"^actions/[a-z-]+@[a-f0-9]{40}$")
         self.assertNotIn("ci.candidate", workflow.split("\n  publish:\n")[1])

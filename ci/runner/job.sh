@@ -6,10 +6,10 @@ umask 077
 mode=$1
 job=$2
 image=$3
-[[ $mode = check || $mode = candidate || $mode = publish ]]
+[[ $mode = check || $mode = candidate || $mode = publish || $mode = pages ]]
 [[ $job =~ ^[1-9][0-9]{0,19}-[1-9][0-9]{0,5}$ ]]
 [[ $image =~ ^sha256:[0-9a-f]{64}$ ]]
-if [[ $mode = publish ]]; then
+if [[ $mode = publish || $mode = pages ]]; then
     [[ $# = 4 && $4 =~ ^[0-9a-f]{40}$ ]]
 else
     [[ $# = 3 ]]
@@ -43,7 +43,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-if [[ $mode = publish ]]; then
+if [[ $mode = publish || $mode = pages ]]; then
     input=aw-approved-$4
     [[ $(docker_cmd volume inspect --format '{{index .Labels "aw.project"}}' "$input") = "$project" ]]
     extra+=(--mount "type=volume,src=$input,dst=/home/runner/import,readonly")
