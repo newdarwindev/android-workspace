@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 import zlib
+from unittest.mock import patch
 
 from scripts import site_release
 
@@ -117,7 +118,7 @@ class SiteReleaseTests(unittest.TestCase):
             output.mkdir()
             (output / "assets").symlink_to(root, target_is_directory=True)
             with self.assertRaisesRegex(site_release.ReleaseError, "symlinks"):
-                site_release.build_site(release_dir, output, repo=repo)
+                site_release.build_site(release_dir, output, repo=repo, preview=True)
 
     def test_rejects_failed_or_incomplete_live_platform_summary(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -145,22 +146,34 @@ class SiteReleaseTests(unittest.TestCase):
             release_dir = make_release(Path(temp) / "public")
             output = Path(temp) / "site"
             notes = repo / "docs" / "releases" / "1.0.0.md"
-            summary = site_release.build_site(release_dir, output, notes_file=notes, repo=repo)
+            summary = site_release.build_site(release_dir, output, notes_file=notes, repo=repo, preview=True)
             page = (output / "releases" / "1.0.0" / "index.html").read_text(encoding="utf-8")
             self.assertEqual(summary["files"], 5)
             self.assertEqual(summary["screenshots"], 1)
             self.assertIn("keep a backup of your per-user Android Workspace settings", page)
             self.assertIn("Summary recorded for Bazzite Desktop, Linux XFCE, Windows", page)
-            self.assertIn("Features: 2 deduplicated changes.", page)
+            self.assertIn("Changes from the reviewed Git history", page)
+            self.assertIn("Support Shift-click to show multiple phone terminal panes", page)
+            self.assertIn("Assemble versioned download pages", page)
+            self.assertNotIn("Run all tests", page)
+            self.assertNotIn(json.loads((release_dir / "release.json").read_text())["revision"], page)
+            self.assertNotIn("ExampleName", page)
             self.assertIn('src="gallery/workspace.png"', page)
             self.assertIn("android-workspace/releases/download/v1.0.0/android-workspace-1.0.0-linux-x86_64.deb", page)
-            self.assertNotIn("Support Shift-click", page)
+            self.assertIn("Support Shift-click to show multiple phone terminal panes", page)
             self.assertNotIn('"phones"', (output / "releases.json").read_text(encoding="utf-8"))
             self.assertTrue((output / "releases" / "1.0.0" / "gallery" / "workspace.png").is_file())
             homepage = (output / "index.html").read_text(encoding="utf-8")
             self.assertNotIn("LATEST_RELEASE_META", homepage)
             self.assertIn("android-workspace/releases/download/v1.0.0/", homepage)
             self.assertIn("View the full gallery and release notes", homepage)
+            for name in site_release.SUPPLEMENTAL_ASSETS:
+                self.assertIn(f"releases/download/v1.0.0/{name}", page)
+            self.assertIn("Copyright © 2026 Android Workspace contributors", page)
+            markdown = (output / "releases" / "1.0.0" / "notes.md").read_text(encoding="utf-8")
+            self.assertIn("Supported platform targets are Kali 2026.3 XFCE", markdown)
+            self.assertIn("Support Shift-click to show multiple phone terminal panes", markdown)
+            self.assertIn("Copyright © 2026 Android Workspace contributors", markdown)
             atom = (output / "atom.xml").read_text(encoding="utf-8")
             self.assertIn("<feed", atom)
             self.assertIn("Android Workspace 1.0.0", atom)
@@ -173,15 +186,63 @@ class SiteReleaseTests(unittest.TestCase):
             root = Path(temp)
             first_dir = make_release(root / "public-100", "1.0.0")
             old_site = root / "old-site"
-            site_release.build_site(first_dir, old_site, notes_file=repo / "docs" / "releases" / "1.0.0.md", repo=repo)
+            site_release.build_site(first_dir, old_site, notes_file=repo / "docs" / "releases" / "1.0.0.md", repo=repo, preview=True)
             second_dir = make_release(root / "public-101", "1.0.1")
             new_site = root / "new-site"
-            site_release.build_site(second_dir, new_site, previous_site=old_site, repo=repo)
+            site_release.build_site(second_dir, new_site, previous_site=old_site, repo=repo, preview=True)
             self.assertTrue((new_site / "releases" / "1.0.0" / "index.html").is_file())
             self.assertTrue((new_site / "releases" / "1.0.1" / "index.html").is_file())
             archive = (new_site / "archive" / "index.html").read_text(encoding="utf-8")
             self.assertIn("1.0.1", archive)
             self.assertIn("1.0.0", archive)
+
+    def test_first_parent_changelog_deduplicates_pr_and_direct_change_and_hides_unsafe_text(self):
+        revision = "a" * 40
+        commits = [
+            ("b" * 40, "feat: Add terminal controls (#42)", ""),
+            ("c" * 40, "Merge pull request #42 from private/branch", "Add terminal controls\n\nPrivate branch details"),
+            ("d" * 40, "feat: Add terminal controls", ""),
+            ("e" * 40, "fix: Repair pane resizing", ""),
+            ("f" * 40, "feat: Add ExampleName view", ""),
+        ]
+        log_text = "".join(f"{commit}\x1f{subject}\x1f{body}\x1e\n" for commit, subject, body in commits)
+
+        def fake_run(args, **kwargs):
+            if args[1] == "rev-parse":
+                return subprocess.CompletedProcess(args, 0, revision + "\n", "")
+            if args[1] == "merge-base":
+                return subprocess.CompletedProcess(args, 0, "", "")
+            if args[1] == "tag":
+                return subprocess.CompletedProcess(args, 0, "v1.0.0\n", "")
+            if args[1] == "log":
+                return subprocess.CompletedProcess(args, 0, log_text, "")
+            raise AssertionError(f"unexpected Git command: {args[1]}")
+
+        with patch.object(site_release.subprocess, "run", side_effect=fake_run):
+            changes = site_release._git_changes(Path("."), revision, "1.0.1")
+        self.assertEqual(len(changes), 3)
+        self.assertEqual(changes[0], {"category": "Features", "description": "Add terminal controls", "source": "Pull request"})
+        self.assertEqual(site_release._change_counts(changes), {"Features": 2, "Fixes": 1})
+        self.assertNotIn("ExampleName", json.dumps(changes))
+        self.assertIn(site_release.FALLBACK_DESCRIPTIONS["Features"], json.dumps(changes))
+
+    def test_publication_requires_matching_digest_but_preview_prints_review_digest(self):
+        repo = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            release_dir = make_release(root / "public")
+            changes = site_release._git_changes(repo, json.loads((release_dir / "release.json").read_text())["revision"], "1.0.0")
+            digest = site_release._changes_digest("1.0.0", changes)
+            preview = site_release.build_site(release_dir, root / "preview", repo=repo, preview=True)
+            self.assertEqual(preview["changes_sha256"], digest)
+            self.assertNotEqual(digest, site_release._changes_digest("1.0.1", changes))
+            with self.assertRaisesRegex(site_release.ReleaseError, "requires --approved-changes-sha256"):
+                site_release.build_site(release_dir, root / "blocked", repo=repo)
+            with self.assertRaisesRegex(site_release.ReleaseError, "does not match"):
+                site_release.build_site(release_dir, root / "wrong", repo=repo, approved_changes_sha256="0" * 64)
+            approved = site_release.build_site(release_dir, root / "published", repo=repo, approved_changes_sha256=digest)
+            self.assertFalse(approved["preview"])
+            self.assertEqual(approved["changes_sha256"], digest)
 
 
 if __name__ == "__main__":

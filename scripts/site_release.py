@@ -9,15 +9,17 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
+import hmac
 import html
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import struct
 import subprocess
 import sys
-import struct
 import zlib
 import xml.etree.ElementTree as ET
 
@@ -33,7 +35,34 @@ ASSET_SUFFIXES = (
 )
 PLATFORMS = {"Linux XFCE", "Bazzite Desktop", "Windows"}
 SCREENSHOT_PLATFORMS = PLATFORMS | {"Linux", "Cross-platform"}
-SECTIONS = ("Highlights", "Features", "Fixes", "Known issues", "Other changes", "Migration")
+SECTIONS = ("Highlights", "Features", "Fixes", "Known issues", "Other changes", "Compatibility and rollout", "Migration", "Copyright and notices")
+SUPPLEMENTAL_ASSETS = ("SHA256SUMS", "build.json", "components.json", "decoder-source.tar.gz")
+RELEASE_DOCUMENT_LINKS = (
+    ("SHA256SUMS", "SHA-256 checksum list"),
+    ("build.json", "Build record"),
+    ("components.json", "Component and third-party notices"),
+    ("decoder-source.tar.gz", "Decoder source archive"),
+)
+SAFE_DESCRIPTION_WORDS = set("""
+add adjust assemble build change create fix improve introduce make move package prevent recover refine remove restore support test tile update use verify scaffold project
+android workspace ssh adb usb wifi xfce gnome linux windows bazzite kali flatpak debian python gtk vte tmux x11 github pages ffmpeg scrcpy hid logcat rdp shift-click sha256 json png atom
+version versioned download downloads page pages synthetic visual changelog package packages runtime runtimes native installer installers portable archive archives
+locally authorized phone phones interactive mirroring mirror mirrors terminal terminals pane panes locate packaged helper helpers pin independently user config
+isolated device lifecycle suite render previews preview edge compact multiple show select selection focus control controls status logs dashboard screen screens
+workspace desktop desktop-mode settings launch launchers linux windows macos test tests layout portrait landscape rotate rotation paused pause resume reconnect connection
+wireless cable usb wi-fi settings key keyboard mouse input action update updateable support configure configuration migrate migration preserve improve improvement
+fix fixes reliability behavior issue issues release release-notes release notes build record component components checksum checksums download archive source source-code
+add remove start stop run running working saved reset restore mode mode-change restore upgrade install uninstall rollback recovery launch launch-time service services
+clear concise responsive accessible scalable touch wide narrow grid session sessions choose choice select select-many multi-select view viewable organize manage
+flow work change changes feature features highlight highlights interaction interactions reviewed history direct commit pull request category categories details summary
+for with and the to a an of in on by as from while after before without at into across alongside between over under using keep keeps preserving
+Android Workspace Linux Windows Bazzite Kali XFCE GNOME GTK VTE ADB SSH HID Logcat FFmpeg GitHub Pages Flatpak Debian Python tmux scrcpy USB Wi-Fi X11 RDP
+""".lower().split())
+FALLBACK_DESCRIPTIONS = {
+    "Features": "A feature change is included.",
+    "Fixes": "A reliability or behavior fix is included.",
+    "Other changes": "A maintenance change is included.",
+}
 CATEGORIES = {
     "feat": "Features",
     "feature": "Features",
@@ -256,7 +285,53 @@ def validate_release(release_dir: Path) -> dict:
             "screenshots": screenshots, "live_tests": [{"platform": p, "passed": True} for p in sorted(PLATFORMS)]}
 
 
-def _git_history(repo: Path, revision: str, version: str) -> dict[str, int]:
+def _safe_change_text(subject: str, body: str, category: str) -> str:
+    text = subject.strip()
+    is_merge = re.match(r"^Merge pull request #\d+ from .+$", text, re.I)
+    if is_merge:
+        text = next((line.strip() for line in body.splitlines() if line.strip()), "")
+    text = re.sub(r"^(?:feat(?:ure)?|fix|docs|perf|refactor|test|build|ci|chore|revert)(?:\([^)]*\))?!?:\s*", "", text, flags=re.I)
+    text = re.sub(r"\s+\(#\d+\)\s*$", "", text)
+    text = re.sub(r"^(?:PR|Pull request)\s+#?\d+\s*:?\s*", "", text, flags=re.I)
+    text = " ".join(text.split())
+    risky = re.compile(
+        r"https?://|www\.|[\x00-\x1f\x7f<>`{}\[\]\\/]|@|"
+        r"\b(?:serial|imei|mac(?: address)?|hostname|host name|device id|phone id|pairing code|private key|password|ssid|token|secret)\b|"
+        r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\b[0-9a-f]{12,}\b|\b\d{5,}\b|\b\w+\.\w+\b",
+        re.I,
+    )
+    if not text or len(text) > 180 or risky.search(text):
+        return FALLBACK_DESCRIPTIONS[category]
+    words = re.findall(r"[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*", text)
+    for index, word in enumerate(words):
+        lower = word.lower()
+        if lower not in SAFE_DESCRIPTION_WORDS:
+            return FALLBACK_DESCRIPTIONS[category]
+    # Punctuation and non-ASCII glyphs can hide identifiers or private nicknames.
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ,.!?()+'’:-]*", text):
+        return FALLBACK_DESCRIPTIONS[category]
+    return text[0].upper() + text[1:]
+
+
+def _history_title(subject: str, body: str) -> str:
+    if re.match(r"^Merge pull request #\d+ from .+$", subject.strip(), re.I):
+        return next((line.strip() for line in body.splitlines() if line.strip()), "")
+    return subject.strip()
+
+
+def _change_category(title: str) -> str:
+    prefix = re.match(r"([a-z]+)(?:\([^)]*\))?!?:", title.lower())
+    if prefix:
+        return CATEGORIES.get(prefix.group(1), "Other changes")
+    lowered = title.lower()
+    if re.search(r"\b(fix|bug|repair|restore|prevent)\b", lowered):
+        return "Fixes"
+    if re.search(r"\b(feature|support|add|introduce|tile|workspace)\b", lowered):
+        return "Features"
+    return "Other changes"
+
+
+def _git_changes(repo: Path, revision: str, version: str) -> list[dict[str, str]]:
     check = subprocess.run(["git", "rev-parse", "--verify", f"{revision}^{{commit}}"], cwd=repo, capture_output=True, text=True)
     if check.returncode or check.stdout.strip().lower() != revision:
         _fail("release revision is not present in the local Git checkout")
@@ -280,38 +355,56 @@ def _git_history(repo: Path, revision: str, version: str) -> dict[str, int]:
         if ancestor.returncode:
             _fail("previous release tag is not an ancestor of the release revision")
     rev_range = f"{previous_tag}..{revision}" if previous_tag else revision
-    log = subprocess.run(["git", "log", "--first-parent", "--format=%H%x1f%s%x1e", rev_range], cwd=repo, capture_output=True, text=True)
+    log = subprocess.run(["git", "log", "--first-parent", "--format=%H%x1f%s%x1f%b%x1e", rev_range], cwd=repo, capture_output=True, text=True)
     if log.returncode:
         _fail("could not read local Git history")
-    entries: list[tuple[str, str]] = []
+    entries: list[tuple[str, str, str]] = []
     for record in log.stdout.split("\x1e"):
         if "\x1f" not in record:
             continue
-        commit, subject = record.strip().split("\x1f", 1)
+        parts = record.strip("\n").split("\x1f", 2)
+        if len(parts) != 3:
+            continue
+        commit, subject, body = parts
         if re.fullmatch(r"[0-9a-f]{40}", commit):
-            entries.append((commit, subject.strip()))
+            entries.append((commit, subject.strip(), body.strip()))
     if not entries:
         _fail("no Git history was found for the release revision")
     seen: set[str] = set()
-    counts = {name: 0 for name in ("Features", "Fixes", "Other changes")}
-    for _, subject in entries:
-        pr_numbers = re.findall(r"(?:pull request|\bPR)\s*#?(\d+)|\(#(\d+)\)$", subject, re.I)
-        key = "pr:" + next((a or b for a, b in pr_numbers), "") if pr_numbers else "text:" + re.sub(r"[^a-z0-9]+", " ", subject.lower()).strip()
+    safe_descriptions: dict[str, set[str]] = {}
+    changes: list[dict[str, str]] = []
+    for _, subject, body in entries:
+        pr_numbers = re.findall(r"Merge pull request\s+#?(\d+)|(?:\bPR|pull request)\s*#?(\d+)|\(#(\d+)\)$", subject, re.I)
+        if pr_numbers:
+            key = "pr:" + next((part for group in pr_numbers for part in group if part), "")
+        else:
+            key = "text:" + re.sub(r"[^a-z0-9]+", " ", subject.lower()).strip()
         if key in seen:
             continue
+        title = _history_title(subject, body)
+        category = _change_category(title)
+        source = "Pull request" if key.startswith("pr:") else "Direct commit"
+        description = _safe_change_text(subject, body, category)
+        previous_sources = safe_descriptions.get(description, set())
+        if description != FALLBACK_DESCRIPTIONS[category] and ((source == "Pull request" and "Direct commit" in previous_sources) or (source == "Direct commit" and "Pull request" in previous_sources)):
+            seen.add(key)
+            continue
         seen.add(key)
-        prefix = re.match(r"([a-z]+)(?:\([^)]*\))?!?:", subject.lower())
-        lowered = subject.lower()
-        if prefix:
-            category = CATEGORIES.get(prefix.group(1), "Other changes")
-        elif re.search(r"\b(fix|bug|repair|restore|prevent)\b", lowered):
-            category = "Fixes"
-        elif re.search(r"\b(feature|support|add|introduce|tile|workspace)\b", lowered):
-            category = "Features"
-        else:
-            category = "Other changes"
-        counts[category] += 1
-    return {name: count for name, count in counts.items() if count}
+        safe_descriptions.setdefault(description, set()).add(source)
+        changes.append({"category": category, "description": description, "source": source})
+    return changes
+
+
+def _change_counts(changes: list[dict[str, str]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for change in changes:
+        counts[change["category"]] = counts.get(change["category"], 0) + 1
+    return counts
+
+
+def _changes_digest(version: str, changes: list[dict[str, str]]) -> str:
+    canonical = json.dumps({"version": version, "changes": changes}, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
 
 
 def _parse_notes(path: Path | None) -> dict[str, list[str]]:
@@ -355,6 +448,12 @@ def _assets_url(version: str, name: str) -> str:
     return f"{REPO_URL}/releases/download/v{version}/{name}"
 
 
+def _release_asset_url(version: str, name: str) -> str:
+    if name not in SUPPLEMENTAL_ASSETS:
+        _fail("unsupported supplemental release asset")
+    return _assets_url(version, name)
+
+
 def _asset_label(name: str) -> tuple[str, str]:
     if name.endswith(".deb"):
         return "Linux XFCE", "Debian package"
@@ -375,7 +474,7 @@ def _short_date(value: str) -> str:
     return dt.date.fromisoformat(value).strftime("%B %d, %Y").replace(" 0", " ")
 
 
-def _render_notes(notes: dict[str, list[str]], counts: dict[str, int]) -> str:
+def _render_notes(notes: dict[str, list[str]], changes: list[dict[str, str]]) -> str:
     parts: list[str] = []
     for heading in SECTIONS:
         items = notes.get(heading, [])
@@ -384,14 +483,36 @@ def _render_notes(notes: dict[str, list[str]], counts: dict[str, int]) -> str:
         parts.append(f'<section class="notes-card"><h2>{_h(heading)}</h2><ul>')
         parts.extend(f"<li>{_h(item)}</li>" for item in items)
         parts.append("</ul></section>")
+    counts = _change_counts(changes)
     if counts:
         parts.append('<section class="notes-card"><h2>History at a glance</h2><ul>')
         parts.extend(f"<li>{_h(name)}: {count} deduplicated change{'s' if count != 1 else ''}.</li>" for name, count in counts.items())
         parts.append("</ul></section>")
+        parts.append('<section class="notes-card changes-card"><h2>Changes from the reviewed Git history</h2>')
+        for category, count in counts.items():
+            parts.append(f"<h3>{_h(category)}</h3><ul>")
+            parts.extend(f'<li>{_h(change["description"])} <span class="change-origin">{_h(change["source"])}</span></li>' for change in changes if change["category"] == category)
+            parts.append("</ul>")
+        parts.append("</section>")
     return "".join(parts)
 
 
-def _release_page(release: dict, notes: dict[str, list[str]], counts: dict[str, int]) -> str:
+def _release_notes_markdown(notes: dict[str, list[str]], changes: list[dict[str, str]]) -> str:
+    sections = []
+    for heading in SECTIONS:
+        bullets = notes.get(heading, [])
+        if bullets:
+            sections.append(f"## {heading}\n" + "\n".join(f"- {line}" for line in bullets))
+    counts = _change_counts(changes)
+    if counts:
+        sections.append("## Changes from the reviewed Git history\n" + "\n".join(
+            f"- **{category}** — {change['description']} ({change['source'].lower()})"
+            for category in counts for change in changes if change["category"] == category
+        ))
+    return "\n\n".join(sections) + "\n"
+
+
+def _release_page(release: dict, notes: dict[str, list[str]], changes: list[dict[str, str]]) -> str:
     version, date = release["version"], release["date"]
     live_platforms = ", ".join(sorted(item["platform"] for item in release["live_tests"]))
     assets = []
@@ -408,10 +529,11 @@ def _release_page(release: dict, notes: dict[str, list[str]], counts: dict[str, 
 <body><a class="skip-link" href="#main">Skip to content</a><header class="site-header wrap"><a class="brand" href="../../"><span class="brand-mark" aria-hidden="true">A</span><span>Android <b>Workspace</b></span></a><nav aria-label="Main navigation"><a href="../../#download">Download</a><a href="../../archive/">Archive</a><a href="../../atom.xml">Atom feed</a><a class="repo-link" href="{REPO_URL}">GitHub ↗</a></nav></header>
 <main id="main" class="subpage wrap"><p class="subpage-kicker">Release journal · {version}</p><h1>Make room<br><em>for the work.</em></h1><p class="sublede">Android Workspace {version} brings a more considered way to view Android screens, organize terminal panes, and keep useful controls close at hand.</p>
 <div class="release-summary"><div class="summary-cell"><span>Version</span><strong>{version}</strong></div><div class="summary-cell"><span>Published</span><strong>{_h(_short_date(date))}</strong></div><div class="summary-cell"><span>Live validation</span><strong>Summary recorded for {_h(live_platforms)}</strong></div></div>
-<div class="notes-grid">{_render_notes(notes, counts)}</div>
+<div class="notes-grid">{_render_notes(notes, changes)}</div>
 <section class="gallery-section"><h2>A closer look</h2><p class="sublede">Synthetic test images show the interface with fictional example content.</p><div class="gallery-page-grid">{''.join(shots)}</div></section>
 <section class="release-assets"><h2>Downloads</h2><p class="sublede">Choose one of the five release formats. Verify the listed SHA-256 digest after download.</p><table class="asset-table"><thead><tr><th>Platform</th><th>Format</th><th>Size · SHA-256</th><th></th></tr></thead><tbody>{''.join(assets)}</tbody></table></section>
-<a class="back-link" href="../../">← Back to the release journal</a></main>
+<section class="release-evidence"><h2>Integrity and source files</h2><p class="sublede">Release records and component source references accompany the five packages.</p><ul>{''.join(f'<li><a href="{_h(_release_asset_url(version, name))}">{_h(label)}</a></li>' for name, label in RELEASE_DOCUMENT_LINKS)}</ul><p class="copyright-note">Copyright © 2026 Android Workspace contributors. All rights reserved. Component licensing and third-party notices are listed in components.json.</p></section>
+<p><a class="release-notes-file" href="notes.md">Download these release notes as Markdown</a></p><a class="back-link" href="../../">← Back to the release journal</a></main>
 <footer class="site-footer wrap"><a class="brand" href="../../"><span class="brand-mark" aria-hidden="true">A</span><span>Android <b>Workspace</b></span></a><p>Thoughtful tools for working across Android screens.</p><div class="footer-links"><a href="../../atom.xml">Atom updates</a><a href="{REPO_URL}">Project on GitHub ↗</a></div><small>{_h(_short_date(date))}</small></footer></body></html>'''
 
 
@@ -421,7 +543,7 @@ def _archive_page(releases: list[dict]) -> str:
 
 
 def _home_page(template: str, release: dict) -> str:
-    meta = f"VERSION {release['version']}  ·  {release['date']}  ·  5 verified formats"
+    meta = f"VERSION {release['version']}  ·  {release['date']}  ·  5 release formats"
     rows = []
     for file in release["files"]:
         platform, label = _asset_label(file["name"])
@@ -456,7 +578,7 @@ def _feed(releases: list[dict]) -> str:
         ET.SubElement(entry, f"{{{atom}}}title").text = f"Android Workspace {release['version']}"
         ET.SubElement(entry, f"{{{atom}}}updated").text = release["date"] + "T00:00:00Z"
         ET.SubElement(entry, f"{{{atom}}}link", {"href": page_url, "rel": "alternate", "type": "text/html"})
-        ET.SubElement(entry, f"{{{atom}}}summary").text = "Release notes, synthetic gallery, and verified downloads."
+        ET.SubElement(entry, f"{{{atom}}}summary").text = "Release notes, synthetic gallery, and checksum details."
     return '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(feed, encoding="unicode")
 
 
@@ -478,10 +600,14 @@ def _load_previous(previous: Path | None) -> list[dict]:
     if not isinstance(data, dict) or not isinstance(data.get("releases"), list):
         _fail("previous site releases.json has the wrong structure")
     out = []
+    seen_versions: set[str] = set()
     for item in data["releases"]:
         if not isinstance(item, dict) or not re.fullmatch(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", str(item.get("version", ""))):
             _fail("previous site contains an invalid version")
         version = item["version"]
+        if version in seen_versions:
+            _fail("previous site contains a duplicate release version")
+        seen_versions.add(version)
         try:
             parsed_date = dt.date.fromisoformat(item["date"])
         except (KeyError, TypeError, ValueError):
@@ -520,6 +646,18 @@ def _load_previous(previous: Path | None) -> list[dict]:
             old_image = _safe_relative_file(page_dir, shot["path"], "previous gallery path")
             if _png_dimensions(old_image) != (shot["width"], shot["height"]):
                 _fail("previous gallery dimensions do not match the index")
+        changes = item.get("changes", [])
+        if not isinstance(changes, list) or len(changes) > 500:
+            _fail("previous site contains invalid changelog entries")
+        for change in changes:
+            if not isinstance(change, dict):
+                _fail("previous site contains invalid changelog metadata")
+            category, source = change.get("category"), change.get("source")
+            if not isinstance(category, str) or category not in FALLBACK_DESCRIPTIONS or not isinstance(source, str) or source not in {"Pull request", "Direct commit"}:
+                _fail("previous site contains invalid changelog metadata")
+            description = _text(change.get("description"), "previous changelog description", 180)
+            if description != FALLBACK_DESCRIPTIONS[category] and _safe_change_text(description, "", category) != description:
+                _fail("previous site contains an unsafe changelog description")
         for directory, subdirs, files_in_dir in os.walk(page_dir, followlinks=False):
             base = Path(directory)
             for name in subdirs + files_in_dir:
@@ -532,7 +670,15 @@ def _load_previous(previous: Path | None) -> list[dict]:
     return out
 
 
-def build_site(release_dir: Path, output: Path, previous_site: Path | None = None, notes_file: Path | None = None, repo: Path | None = None) -> dict:
+def build_site(
+    release_dir: Path,
+    output: Path,
+    previous_site: Path | None = None,
+    notes_file: Path | None = None,
+    repo: Path | None = None,
+    preview: bool = False,
+    approved_changes_sha256: str | None = None,
+) -> dict:
     release = validate_release(release_dir)
     repo = (repo or Path(__file__).resolve().parents[1]).resolve()
     if notes_file is None:
@@ -541,8 +687,19 @@ def build_site(release_dir: Path, output: Path, previous_site: Path | None = Non
     notes = _parse_notes(notes_file)
     if release["version"] == "1.0.0" and not notes.get("Migration"):
         _fail("the 1.0.0 release notes must include migration guidance")
-    counts = _git_history(repo, release["revision"], release["version"])
+    changes = _git_changes(repo, release["revision"], release["version"])
+    changes_sha256 = _changes_digest(release["version"], changes)
+    if approved_changes_sha256 is not None:
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", approved_changes_sha256) or not hmac.compare_digest(changes_sha256, approved_changes_sha256.lower()):
+            _fail("approved changelog digest does not match the public descriptions")
+    elif not preview:
+        _fail("publication requires --approved-changes-sha256; use --preview to review first")
     old_releases = _load_previous(previous_site)
+    old_versions = {item["version"] for item in old_releases}
+    if old_versions and release["version"] not in old_versions:
+        newest_previous = max((tuple(map(int, version.split("."))) for version in old_versions))
+        if tuple(map(int, release["version"].split("."))) < newest_previous:
+            _fail("new release version is older than the previous site archive")
     releases = [release] + [item for item in old_releases if item.get("version") != release["version"]]
     releases.sort(key=lambda item: tuple(map(int, item["version"].split("."))), reverse=True)
     output = output.resolve()
@@ -587,20 +744,25 @@ def build_site(release_dir: Path, output: Path, previous_site: Path | None = Non
     # Release pages refer to the screenshot paths in the generated gallery.
     for shot in release["screenshots"]:
         shot["path"] = "gallery/" + PurePosixPath(shot["path"]).name
-    page = _release_page(release, notes, counts)
+    page = _release_page(release, notes, changes)
+    notes_markdown = _release_notes_markdown(notes, changes)
     _check_output_file(version_dir / "index.html")
+    _check_output_file(version_dir / "notes.md")
     (version_dir / "index.html").write_text(page, encoding="utf-8")
+    (version_dir / "notes.md").write_text(notes_markdown, encoding="utf-8")
     _ensure_output_dir(output / "archive", output)
     _check_output_file(output / "archive" / "index.html")
     (output / "archive" / "index.html").write_text(_archive_page(releases), encoding="utf-8")
     _check_output_file(output / "index.html")
     (output / "index.html").write_text(_home_page(template.read_text(encoding="utf-8"), release), encoding="utf-8")
-    public_releases = [{"version": item["version"], "date": item["date"], "files": item.get("files", []), "screenshots": item.get("screenshots", [])} for item in releases]
+    public_releases = [{"version": item["version"], "date": item["date"], "files": item.get("files", []), "screenshots": item.get("screenshots", []), "changes": item.get("changes", [])} for item in releases]
+    current_index = next(index for index, item in enumerate(public_releases) if item["version"] == release["version"])
+    public_releases[current_index]["changes"] = changes
     _check_output_file(output / "releases.json")
     _check_output_file(output / "atom.xml")
     (output / "releases.json").write_text(json.dumps({"schema": 1, "releases": public_releases}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (output / "atom.xml").write_text(_feed(releases), encoding="utf-8")
-    return {"version": release["version"], "changes": counts, "files": len(release["files"]), "screenshots": len(release["screenshots"]), "live_platforms": len(release["live_tests"])}
+    return {"version": release["version"], "changes": changes, "changes_sha256": changes_sha256, "files": len(release["files"]), "screenshots": len(release["screenshots"]), "live_platforms": len(release["live_tests"]), "preview": preview}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -609,13 +771,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", required=True, type=Path, help="GitHub Pages output directory")
     parser.add_argument("--previous-site", type=Path, help="previous generated site whose version pages should remain available")
     parser.add_argument("--notes-file", type=Path, help="curated public release notes in the restricted Markdown format")
+    parser.add_argument("--preview", action="store_true", help="build a local review preview without changelog approval")
+    parser.add_argument("--approved-changes-sha256", help="digest printed by a reviewed preview; required for a publication build")
     args = parser.parse_args(argv)
     try:
-        summary = build_site(args.release_dir, args.output, args.previous_site, args.notes_file)
+        summary = build_site(args.release_dir, args.output, args.previous_site, args.notes_file, preview=args.preview, approved_changes_sha256=args.approved_changes_sha256)
     except (OSError, ReleaseError, subprocess.SubprocessError) as exc:
         print(f"site_release: {exc}", file=sys.stderr)
         return 2
-    print(f"Built Android Workspace {summary['version']}: {summary['files']} download links, {summary['screenshots']} synthetic screenshots, {summary['live_platforms']} platform summaries")
+    mode = "Preview only" if summary["preview"] else "Approved publication site"
+    print(f"{mode}: Android Workspace {summary['version']}; {summary['files']} download links, {summary['screenshots']} synthetic screenshots, {summary['live_platforms']} platform summaries")
+    for change in summary["changes"]:
+        print(f"[{change['category']}] {change['description']} ({change['source'].lower()})")
+    print(f"Approved changes SHA-256: {summary['changes_sha256']}")
     return 0
 
 

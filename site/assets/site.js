@@ -16,7 +16,7 @@
       if (!releases.length) return;
       const latest = releases[0];
       const meta = document.querySelector('#release-meta');
-      if (meta) meta.textContent = `VERSION ${latest.version}  ·  ${latest.date}  ·  ${latest.files.length} verified formats`;
+      if (meta) meta.textContent = `VERSION ${latest.version}  ·  ${latest.date}  ·  ${latest.files.length} release formats`;
       const list = document.querySelector('#downloads');
       if (list) list.innerHTML = latest.files.map((file) => `<article class="download-row"><span class="download-platform">${platformFor(file.name)}</span><span class="download-format">${labelFor(file.name)}${recommended(file.name) ? ' <span class="recommend-tag">Recommended</span>' : ''}</span><span class="download-integrity"><span>${formatSize(file.size)}</span><code title="SHA-256 ${esc(file.sha256)}">SHA-256 ${esc(file.sha256)}</code></span><a class="download-button" aria-label="Download ${esc(labelFor(file.name))} for ${platformFor(file.name)}" href="${assetHref(latest.version, file.name)}">↓</a></article>`).join('');
       const releaseLink = document.querySelector('#release-page-link');
