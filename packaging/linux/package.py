@@ -85,6 +85,9 @@ def metadata(version, files):
 
 
 def add_tar_file(tf, source, arcname, mode=None):
+    source = Path(source)
+    if source.is_symlink() or not source.is_file():
+        fail("tar input is not a regular file: " + str(source))
     info = tf.gettarinfo(str(source), arcname)
     info.uid = info.gid = 0
     info.uname = info.gname = "root"
@@ -100,7 +103,34 @@ def write_tar(output, entries):
         with gzip.GzipFile(fileobj=raw, mode="wb", filename="", mtime=0, compresslevel=9) as zipped:
             with tarfile.open(fileobj=zipped, mode="w|", format=tarfile.PAX_FORMAT) as archive:
                 for source, name, mode in entries:
-                    add_tar_file(archive, source, name, mode)
+                    if source is None:
+                        info = tarfile.TarInfo(name)
+                        info.type = tarfile.DIRTYPE
+                        info.mode = mode
+                        info.uid = info.gid = 0
+                        info.uname = info.gname = "root"
+                        info.mtime = 0
+                        archive.addfile(info)
+                    else:
+                        add_tar_file(archive, source, name, mode)
+
+
+def deb_data_entries(file_entries):
+    """Prepend deterministic root-owned directory entries for every packaged path."""
+    directories = set()
+    for _source, name, _mode in file_entries:
+        if (not isinstance(name, str) or name.startswith("/") or "\\" in name
+                or "\x00" in name
+                or any(part in ("", ".", "..") for part in name.split("/"))):
+            fail("unsafe Debian archive path: " + str(name))
+        path = PurePosixPath(name)
+        if path.is_absolute() or not path.parts:
+            fail("unsafe Debian archive path: " + name)
+        for count in range(1, len(path.parts)):
+            directories.add("/".join(path.parts[:count]))
+
+    ordered_directories = sorted(directories, key=lambda name: (name.count("/"), name))
+    return [(None, name, 0o755) for name in ordered_directories] + list(file_entries)
 
 
 def render_template(name, replacements):
@@ -235,7 +265,7 @@ def make_deb(root, payload, files, version, destination):
         control_tar = Path(td) / "control.tar.gz"
         write_tar(control_tar, [(control / "control", "./control", 0o644)])
         data_tar = Path(td) / "data.tar.gz"
-        write_tar(data_tar, entries)
+        write_tar(data_tar, deb_data_entries(entries))
         debian_binary = Path(td) / "debian-binary"
         debian_binary.write_text("2.0\n", encoding="ascii")
         # Debian ar members use fixed-width headers and newline padding for odd sizes.

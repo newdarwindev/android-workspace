@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import io
 import json
 import os
 from pathlib import Path
@@ -122,6 +123,33 @@ def run_tests(working, captures):
     return c.screenshot_index(captures, c.LINUX)
 
 
+def unpack_debian(package: Path, destination: Path, version: str):
+    """Use the real package manager against a new, unprivileged installation root."""
+    require(c.VERSION.fullmatch(version), "Invalid package version")
+    require(destination.is_absolute() and not destination.exists() and not destination.is_symlink(),
+            "Use an empty, private Debian install root")
+    destination.mkdir(mode=0o700)
+    admin = destination / "var/lib/dpkg"
+    admin.mkdir(parents=True)
+    (admin / "status").touch()
+    # Only a generated control record is expected. Never run maintainer scripts.
+    data = subprocess.check_output(["dpkg-deb", "--ctrl-tarfile", str(package)], timeout=30)
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+        members = [m for m in archive if not (m.isdir() and m.name == ".")]
+        require(len(members) == 1 and members[0].isfile() and members[0].name in
+                ("control", "./control"), "Unexpected Debian control files")
+    run("dpkg", f"--root={destination}", f"--log={admin / 'unpack.log'}",
+        "--force-not-root", "--no-triggers", "--unpack", package)
+    state = subprocess.check_output(
+        ["dpkg-query", f"--admindir={admin}", "-W", "-f=${Status} ${Version}", "android-workspace"],
+        text=True, timeout=30,
+    )
+    require(state == "install ok unpacked " + version.replace("-preview.", "~preview."),
+            "The Debian package failed to unpack on a clean installation")
+    require(os.access(destination / "usr/bin/android-workspace", os.X_OK), "Missing desktop command")
+    print("Clean unprivileged dpkg unpack passed", flush=True)
+
+
 def validate_packages(assets, version, work):
     packages = {key: assets / filename for key, filename in c.names(version).items()}
     for path in packages.values():
@@ -135,7 +163,7 @@ def validate_packages(assets, version, work):
     with packages["windows-installer"].open("rb") as installer:
         require(installer.read(2) == b"MZ", "Invalid installer")
     run("dpkg-deb", "--info", packages["linux-deb"])
-    run("dpkg-deb", "--extract", packages["linux-deb"], work / "deb")
+    unpack_debian(packages["linux-deb"], work / "deb", version)
     run(work / "deb/usr/lib/android-workspace/bin/android-workspace", "--self-test")
     with tarfile.open(packages["linux-portable"], "r:gz") as portable:
         portable.extractall(work / "portable", filter="data")

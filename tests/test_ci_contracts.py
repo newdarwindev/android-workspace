@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -28,6 +30,43 @@ class Contracts(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
+
+    def test_debian_unpack_needs_a_new_root(self):
+        with self.assertRaisesRegex(ValueError, "private Debian install root"):
+            candidate.unpack_debian(self.folder / "package.deb", self.folder, "1.0.0")
+
+    @unittest.skipUnless(all(shutil.which(p) for p in ("dpkg", "dpkg-deb", "dpkg-query")),
+                         "Requires Debian packaging tools")
+    def test_debian_installation_uses_an_empty_local_database_and_rejects_scripts(self):
+        source = self.folder / "payload"
+        meta = source / "DEBIAN"
+        meta.mkdir(parents=True)
+        meta.chmod(0o755)
+        (meta / "control").write_text(
+            "Package: android-workspace\nVersion: 1.0.0~preview.2\nArchitecture: all\n"
+            "Maintainer: Workspace Fixture <test@example.invalid>\nDescription: Installation fixture\n",
+            encoding="utf-8",
+        )
+        entry = source / "usr/bin/android-workspace"
+        entry.parent.mkdir(parents=True)
+        entry.write_text("#!/bin/sh\nexit 0\n")
+        entry.chmod(0o755)
+        package = self.folder / "package.deb"
+        for scripted in (False, True):
+            if scripted:
+                script = meta / "preinst"
+                script.write_text("#!/bin/sh\nexit 1\n")
+                script.chmod(0o755)
+            subprocess.run(["dpkg-deb", "--build", "--root-owner-group", source, package],
+                           check=True, stdout=subprocess.DEVNULL)
+            if scripted:
+                with self.assertRaisesRegex(ValueError, "control files"):
+                    candidate.unpack_debian(package, self.folder / "unsafe", "1.0.0-preview.2")
+            else:
+                root = self.folder / "clean"
+                candidate.unpack_debian(package, root, "1.0.0-preview.2")
+                self.assertEqual((root / "usr/bin/android-workspace").read_bytes(), entry.read_bytes())
+                self.assertIn("install ok unpacked", (root / "var/lib/dpkg/status").read_text())
 
     def test_preview_versions_sort_before_stable(self):
         versions = ["1.0.0-preview.1", "1.0.0-preview.10", "1.0.0", "1.0.1-preview.1"]

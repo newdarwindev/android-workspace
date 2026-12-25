@@ -153,6 +153,48 @@ class LinuxPackagingTests(unittest.TestCase):
         self.assertIn("xfce4-session", depends)
         self.assertNotIn("Depends: adb, scrcpy, tmux, systemd, xfce4,", depends)
 
+    def test_deb_data_tar_has_ordered_root_directories_and_preserves_files(self):
+        notice = self.payload / "THIRD_PARTY_NOTICES.txt"
+        notice.write_text("notice contents stay intact\n", encoding="utf-8")
+        linux_package.build(type("Args", (), {"version": "1.0.0", "payload": self.payload,
+                                               "output": self.output, "only": "deb"})())
+        archive = self.output / "android-workspace-1.0.0-linux-x86_64.deb"
+        members = self.ar_members(archive)
+        with tarfile.open(fileobj=io.BytesIO(members["data.tar.gz"]), mode="r:gz") as tf:
+            records = tf.getmembers()
+            directories = [member for member in records if member.isdir()]
+            regular_files = [member for member in records if member.isfile()]
+            self.assertTrue(directories)
+            self.assertEqual(records, directories + regular_files)
+            self.assertEqual([member.name for member in directories], sorted(
+                (member.name for member in directories), key=lambda name: (name.count("/"), name)))
+            directory_names = {member.name for member in directories}
+            self.assertNotIn("/", {member.name for member in directories})
+            for expected_dir in (
+                    "etc", "etc/xdg", "etc/xdg/autostart", "usr", "usr/bin", "usr/lib",
+                    "usr/lib/android-workspace", "usr/lib/systemd/user", "usr/share",
+                    "usr/share/applications", "usr/share/icons/hicolor/scalable/apps"):
+                self.assertIn(expected_dir, directory_names)
+            for member in directories:
+                self.assertEqual((member.uid, member.gid), (0, 0))
+                self.assertEqual((member.uname, member.gname), ("root", "root"))
+                self.assertEqual(member.mode & 0o777, 0o755)
+
+            by_name = {member.name: member for member in regular_files}
+            self.assertEqual(tf.extractfile(by_name["usr/lib/android-workspace/THIRD_PARTY_NOTICES.txt"])
+                             .read(), b"notice contents stay intact\n")
+            self.assertEqual(tf.extractfile(by_name["usr/lib/android-workspace/lib/runtime.dat"])
+                             .read(), b"runtime")
+            self.assertEqual(tf.extractfile(by_name["usr/lib/android-workspace/helpers/scrcpy-server"])
+                             .read(), b"server")
+
+    def test_deb_directory_builder_rejects_unsafe_member_paths(self):
+        for name in ("/usr/lib/android-workspace/file", "usr/lib/../etc/passwd",
+                     "usr/lib//android-workspace/file", "usr/lib/./android-workspace/file",
+                     "usr\\lib\\android-workspace\\file"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "unsafe Debian archive path"):
+                linux_package.deb_data_entries([(None, name, 0o644)])
+
     def test_flatpak_appdir_uses_supported_runtime_and_scoped_permissions(self):
         _, files = linux_package.payload_files(self.payload)
         pairs = [(self.payload / rel, rel) for _, rel in files]
