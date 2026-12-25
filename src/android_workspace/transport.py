@@ -7,6 +7,7 @@ import hashlib
 import os
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -14,8 +15,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-from phones import ADB, LIB, DeviceError, adb_env, choose, phones
+from phones import ADB, BIN, DeviceError, adb_env, choose, phones
 from registry import associations, ordered
+from ssh_config import ensure_client_key
 from workspaces import runtime
 
 CLIENT = Path.home() / ".local/share/android-workspace/id_ed25519"
@@ -65,8 +67,9 @@ def proxy(tid, expected=None):
         raise DeviceError("SSH requires a standard Android shell, uid 2000.")
     if meta[1] not in ARCH:
         raise DeviceError("Unsupported Android CPU. Use the USB ADB shell instead.")
+    ensure_client_key(CLIENT)
     key = public_bytes(CLIENT.with_suffix(".pub").read_text("ascii"))
-    binary = LIB / ("usbssh-" + ARCH[meta[1]])
+    binary = BIN / ("usbssh-" + ARCH[meta[1]])
     digest = hashlib.sha256(binary.read_bytes()).hexdigest()
     remote = "/data/local/tmp/aw-ssh-" + secrets.token_hex(16)
     hostfile = pin()
@@ -128,10 +131,46 @@ def proxy(tid, expected=None):
 def ssh_args(phone, command=None):
     # Transport IDs are validated decimals. Never interpolate a device serial.
     identity = hashlib.sha256(phone.serial.encode()).hexdigest()
+    ensure_client_key(CLIENT)
+    script = Path(__file__).resolve()
+    proxy = shlex.join(["/usr/bin/python3", "-B", str(script), "proxy", phone.tid, identity])
+    known_hosts = shlex.join(["/usr/bin/python3", "-B", str(script), "known", "%I"])
     return [
         "/usr/bin/ssh",
+        "-F",
+        "/dev/null",
         "-o",
-        f"ProxyCommand={LIB}/transport.py proxy {phone.tid} {identity}",
+        "User=shell",
+        "-o",
+        f"IdentityFile={CLIENT}",
+        "-o",
+        "IdentitiesOnly=yes",
+        "-o",
+        "PreferredAuthentications=publickey",
+        "-o",
+        "PasswordAuthentication=no",
+        "-o",
+        "KbdInteractiveAuthentication=no",
+        "-o",
+        "HostKeyAlias=android-usb",
+        "-o",
+        f"KnownHostsCommand={known_hosts}",
+        "-o",
+        "UserKnownHostsFile=/dev/null",
+        "-o",
+        "GlobalKnownHostsFile=/dev/null",
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        "HostKeyAlgorithms=ssh-ed25519",
+        "-o",
+        "CheckHostIP=no",
+        "-o",
+        "ForwardAgent=no",
+        "-o",
+        "ClearAllForwardings=yes",
+        "-o",
+        f"ProxyCommand={proxy}",
         "android",
         *(command or []),
     ]

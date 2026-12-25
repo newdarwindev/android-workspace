@@ -287,11 +287,11 @@ def enroll(icon, table):
         cfg["devices"][p.serial] = {"model": p.model, "service": service}
         save(CONFIG, cfg)
     from cache_helper import prepare
-    from phones import LIB
+    from phones import BIN
     from transport import ARCH
     abi = p.shell("getprop ro.product.cpu.abi").stdout.strip()
     if abi in ARCH:
-        prepare(p, LIB / ("usbssh-" + ARCH[abi]))
+        prepare(p, BIN / ("usbssh-" + ARCH[abi]))
     from mirror_adb import SERVER
     prepare(p, SERVER)
     print(f"{icon}  {p.model}  ·  Paired Wi-Fi verified on {wireless.port}")

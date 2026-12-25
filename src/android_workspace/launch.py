@@ -40,7 +40,7 @@ def main():
         return ctl("stop")
     if args.status:
         ctl("is-active", check=False)
-        return subprocess.run(["/usr/local/bin/android-ssh", "--list"]).returncode
+        return subprocess.run(["/usr/bin/android-ssh", "--list"]).returncode
     bus = os.environ.get("DBUS_SESSION_BUS_ADDRESS", "")
     authority = os.environ.get("XAUTHORITY") or str(Path.home() / ".Xauthority")
     if not re.fullmatch(r"unix:[a-zA-Z0-9_:,./=@%+-]+", bus):

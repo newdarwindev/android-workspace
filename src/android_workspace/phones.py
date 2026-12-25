@@ -10,6 +10,21 @@ ADB = "/usr/bin/adb"
 LIB = Path(__file__).resolve().parent
 
 
+def helper_root(module_dir=None):
+    """Locate packaged helper binaries while keeping Python helpers beside modules."""
+    module_dir = Path(module_dir or LIB).resolve()
+    # Debian keeps the legacy Python tree under legacy/src but installs
+    # architecture helpers at the package root. Manual installs remain flat.
+    if module_dir.parent.name == "src" and module_dir.parent.parent.name == "legacy":
+        root = module_dir.parent.parent.parent
+        if (root / "usbssh-amd64").is_file():
+            return root
+    return module_dir
+
+
+BIN = helper_root()
+
+
 def adb_env():
     env = os.environ.copy()
     for key in [
