@@ -1,0 +1,103 @@
+"""No private data or network calls are needed to exercise release guards."""
+from __future__ import annotations
+
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from ci import candidate, contracts as c
+from ci.runner import relay, seed
+
+
+def fixture(folder, event="workflow_dispatch"):
+    packages = c.names("1.0.0")
+    for filename in set(packages.values()) | {"components.json", "decoder-source.tar.gz"}:
+        (folder / filename).write_bytes(filename.encode("utf-8"))
+    build = {"schema": 1, "repository": c.REPOSITORY, "version": "1.0.0", "revision": "a" * 40,
+             "created": c.utc(), "artifacts": packages, "event": event, "run_id": 12, "actor_id": c.OWNER,
+             "files": [c.file_info(folder / p) for p in packages.values()],
+             "additional": {k: c.digest(folder / k) for k in c.SUPPLEMENTAL if k != "build.json"}}
+    c.save(folder / "build.json", build)
+    (folder / "SHA256SUMS").write_text(c.checksum_text(folder, [*packages.values(), *c.SUPPLEMENTAL]), "ascii")
+    return build
+
+
+class Contracts(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+
+    def test_verified_candidate(self):
+        build = fixture(self.folder)
+        self.assertEqual(c.verify_candidate(self.folder, "1.0.0", "a" * 40), build)
+        for version, revision in (("1.0.1", "a" * 40), ("1.0.0", "b" * 40)):
+            with self.assertRaises(ValueError):
+                c.verify_candidate(self.folder, version, revision)
+
+    def test_local_build_is_never_promoted(self):
+        fixture(self.folder, "local")
+        with self.assertRaisesRegex(ValueError, "owner-dispatched"):
+            c.verify_candidate(self.folder, "1.0.0", "a" * 40)
+        c.verify_candidate(self.folder, "1.0.0", "a" * 40, allow_local=True)
+
+    def test_hold_on_extra_missing_or_changed_asset(self):
+        build = fixture(self.folder)
+        stray = self.folder / "diagnostics.log"
+        stray.write_bytes(b"Hello")
+        with self.assertRaises(ValueError):
+            c.verify_candidate(self.folder, "1.0.0", "a" * 40)
+        stray.unlink()
+        path = self.folder / build["artifacts"]["linux-flatpak"]
+        path.unlink()
+        with self.assertRaises(ValueError):
+            c.verify_candidate(self.folder, "1.0.0", "a" * 40)
+        path.write_bytes(b"replacement")
+        with self.assertRaises(ValueError):
+            c.verify_candidate(self.folder, "1.0.0", "a" * 40)
+        (self.folder / "SHA256SUMS").write_text(c.checksum_text(
+            self.folder, [*build["artifacts"].values(), *c.SUPPLEMENTAL]), "ascii")
+        with self.assertRaisesRegex(ValueError, "hashes"):
+            c.verify_candidate(self.folder, "1.0.0", "a" * 40)
+
+    def test_duplicate_json_keys_and_symlinks(self):
+        path = self.folder / "file"
+        path.write_bytes(b'{"id":1, "id":2}')
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            c.load(path)
+        (self.folder / "link").symlink_to(path)
+        with self.assertRaises(ValueError):
+            c.digest(self.folder / "link")
+
+    def test_owner_dispatch_only(self):
+        env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REPOSITORY": c.REPOSITORY,
+               "GITHUB_SHA": "a" * 40, "GITHUB_REF": "refs/heads/main", "GITHUB_ACTOR_ID": str(c.OWNER),
+               "GITHUB_TRIGGERING_ACTOR": "newdarwindev", "GITHUB_RUN_ID": "12"}
+        def response(command, *args):
+            return "a" * 40 if command == "rev-parse" else ""
+        with patch.object(candidate, "git", side_effect=response):
+            candidate.trusted_checkout("1.0.0", "workflow_dispatch", env)
+            for key, val in env.items():
+                with self.subTest(field=key), self.assertRaises(ValueError):
+                    candidate.trusted_checkout("1.0.0", "workflow_dispatch", dict(env, **{key: val + "x"}))
+
+    def test_disallowed_destinations(self):
+        for host in ("github.com", "api.github.com", "pipelines.actions.githubusercontent.com",
+                     "results-receiver.actions.githubusercontent.com", "uploads.github.com"):
+            self.assertTrue(relay.allowed(host))
+        for host in ("github.com.example.org", "evilgithub.com", "example.org", "localhost",
+                     ".actions.githubusercontent.com", "127.0.0.1", "192.168.0.1", "github.com:22",
+                     "github.com\n", "github.com@fake.example.org", "api.github.com/path"):
+            self.assertFalse(relay.allowed(host))
+
+    def test_incomplete_or_invalid_go_inputs(self):
+        sums = self.folder / "go.sum"
+        for name in ("../outside", "github.com/owner/package"):
+            sums.write_text(name + " v1.0.1 h1:" + "a" * 43 + "=\n")
+            with self.assertRaises(ValueError):
+                seed.proxy_files(sums, self.folder, self.folder / "download")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -21,7 +21,12 @@ PHONE_DECORATIONS = 2 | 4 | 8 | 32 | 64  # border, resize, title, minimize, maxi
 
 
 def runtime():
-    base = Path("/run/user") / str(os.getuid()) / "android-workspace"
+    parent = Path(os.environ.get("XDG_RUNTIME_DIR") or (Path("/run/user") / str(os.getuid())))
+    permissions = parent.lstat()
+    if (not parent.is_absolute() or parent.is_symlink() or not parent.is_dir()
+            or permissions.st_uid != os.getuid() or permissions.st_mode & 0o077):
+        raise RuntimeError("Insecure desktop runtime directory")
+    base = parent / "android-workspace"
     base.mkdir(exist_ok=True, mode=0o700)
     st = base.lstat()
     if st.st_uid != os.getuid() or st.st_mode & 0o077 or base.is_symlink():
