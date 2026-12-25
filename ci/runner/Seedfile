@@ -1,0 +1,22 @@
+FROM aw-ci-tools:1.0.0
+USER root
+COPY cache /opt/aw/cache
+COPY start.sh relay.py /opt/aw/
+COPY go.mod go.sum /opt/aw/usbssh/
+COPY go-proxy /opt/aw/go-proxy
+RUN cd /opt/aw && \
+    echo '174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91  cache/go1.27.5.linux-amd64.tar.gz' | sha256sum -c - && \
+    tar -xzf cache/go1.27.5.linux-amd64.tar.gz && \
+    chmod -R a+rX cache go-proxy usbssh && chmod 644 relay.py start.sh && \
+    mkdir -p /run/aw-egress /home/runner/export /home/runner/import /opt/aw/modules && \
+    chown 1001:1001 /run/aw-egress /home/runner/export /home/runner/import /opt/aw/modules && \
+    chmod 700 /run/aw-egress /home/runner/export /home/runner/import /opt/aw/modules && \
+    sha256sum --check /opt/aw/accounts.sha256
+USER runner
+ENV GOMODCACHE=/opt/aw/modules GOTOOLCHAIN=local GOPROXY=off GOTELEMETRY=off PATH="/opt/aw/go/bin:$PATH"
+RUN cd /opt/aw/usbssh && \
+    GOPROXY=file:///opt/aw/go-proxy go mod download && go mod verify && \
+    python3 -B -c "import PIL; from PIL import Image" && test -x /home/runner/run.sh && \
+    test -r /usr/share/common-licenses/GPL-3 && test -x /usr/bin/flatpak && \
+    test -f /opt/aw/cache/scrcpy-server-v3.3.4
+WORKDIR /home/runner
