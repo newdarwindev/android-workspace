@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -21,10 +22,30 @@ def _png() -> bytes:
     return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", header) + _chunk(b"IDAT", zlib.compress(b"\x00\x21\x57\x36\xff")) + _chunk(b"IEND", b"")
 
 
-def make_release(root: Path, version: str = "1.0.0", revision: str | None = None) -> Path:
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=Fixture",
+         "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false",
+         "-c", "tag.gpgSign=false", *args],
+        cwd=repo, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def _site_history(repo: Path) -> str:
+    """Use a real, disposable Git history independent of the checkout's tags."""
+    source = Path(__file__).resolve().parents[1]
+    shutil.copytree(source / "site", repo / "site")
+    shutil.copytree(source / "docs" / "releases", repo / "docs" / "releases")
+    _git(repo, "init", "-q", "--object-format=sha1")
+    _git(repo, "commit", "--allow-empty", "-m", "feat: Add terminal controls")
+    _git(repo, "tag", "v1.0.0-preview.1")
+    _git(repo, "commit", "--allow-empty", "-m", "Support Shift-click to show multiple phone terminal panes")
+    _git(repo, "commit", "--allow-empty", "-m", "feat(pages): assemble versioned download pages")
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def make_release(root: Path, version: str = "1.0.0", revision: str = "a" * 40) -> Path:
     root.mkdir(parents=True, exist_ok=True)
-    if revision is None:
-        revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[1], check=True, capture_output=True, text=True).stdout.strip()
     (root / "screenshots").mkdir(exist_ok=True)
     (root / "screenshots" / "workspace.png").write_bytes(_png())
     screenshots = [{
@@ -64,6 +85,13 @@ def make_release(root: Path, version: str = "1.0.0", revision: str | None = None
 
 
 class SiteReleaseTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temporary = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temporary.cleanup)
+        cls.repo = Path(temporary.name) / "repository"
+        cls.revision = _site_history(cls.repo)
+
     def test_validate_exact_release_contract_keeps_safe_live_counts(self):
         with tempfile.TemporaryDirectory() as temp:
             release_dir = make_release(Path(temp) / "public")
@@ -111,10 +139,10 @@ class SiteReleaseTests(unittest.TestCase):
                 site_release.validate_release(release_dir)
 
     def test_rejects_symlinked_screenshot_and_output_directories(self):
-        repo = Path(__file__).resolve().parents[1]
+        repo = self.repo
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            release_dir = make_release(root / "public")
+            release_dir = make_release(root / "public", revision=self.revision)
             (release_dir / "screenshots" / "linked.png").symlink_to(release_dir / "screenshots" / "workspace.png")
             manifest_path = release_dir / "release.json"
             manifest = json.loads(manifest_path.read_text())
@@ -162,7 +190,7 @@ class SiteReleaseTests(unittest.TestCase):
                 site_release.validate_release(release_dir)
 
     def test_public_preview_pages_are_explicit_and_prior_preview_survives_stable_release(self):
-        repo = Path(__file__).resolve().parents[1]
+        repo = self.repo
         changes = [{"category": "Features", "description": "Add terminal controls", "source": "Direct commit"}]
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -226,9 +254,9 @@ class SiteReleaseTests(unittest.TestCase):
                 site_release._parse_notes(notes)
 
     def test_builds_release_page_gallery_archive_and_atom(self):
-        repo = Path(__file__).resolve().parents[1]
+        repo = self.repo
         with tempfile.TemporaryDirectory() as temp:
-            release_dir = make_release(Path(temp) / "public")
+            release_dir = make_release(Path(temp) / "public", revision=self.revision)
             manifest_path = release_dir / "release.json"
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             manifest["screenshots"][1]["changed"] = True
@@ -248,6 +276,7 @@ class SiteReleaseTests(unittest.TestCase):
             self.assertIn("Changes from the reviewed Git history", page)
             self.assertIn("Support Shift-click to show multiple phone terminal panes", page)
             self.assertIn("Assemble versioned download pages", page)
+            self.assertNotIn("Add terminal controls", page)
             self.assertNotIn("Run all tests", page)
             self.assertNotIn("ExampleName", page)
             self.assertIn('src="gallery/workspace.png"', page)
@@ -261,7 +290,6 @@ class SiteReleaseTests(unittest.TestCase):
             self.assertIn("Read install and migration notes", page)
             self.assertNotIn("Launch and reconnect", page)
             self.assertIn("android-workspace/releases/download/v1.0.0/android-workspace-1.0.0-linux-x86_64.deb", page)
-            self.assertIn("Support Shift-click to show multiple phone terminal panes", page)
             self.assertTrue((output / "latest" / "index.html").is_file())
             latest = (output / "latest" / "index.html").read_text(encoding="utf-8")
             self.assertIn("../releases/1.0.0/", latest)
@@ -287,17 +315,22 @@ class SiteReleaseTests(unittest.TestCase):
             self.assertIn("Android Workspace 1.0.0", (output / "archive" / "index.html").read_text(encoding="utf-8"))
 
     def test_previous_site_keeps_version_pages_and_archive_links(self):
-        repo = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            first_dir = make_release(root / "public-100", "1.0.0")
+            repo = root / "repository"
+            first_dir = make_release(root / "public-100", "1.0.0", _site_history(repo))
             old_site = root / "old-site"
             site_release.build_site(first_dir, old_site, notes_file=repo / "docs" / "releases" / "1.0.0.md", repo=repo, preview=True)
-            second_dir = make_release(root / "public-101", "1.0.1")
+            _git(repo, "tag", "v1.0.0")
+            _git(repo, "commit", "--allow-empty", "-m", "fix: Fix terminal pane selection")
+            second_dir = make_release(root / "public-101", "1.0.1", _git(repo, "rev-parse", "HEAD"))
             new_site = root / "new-site"
             site_release.build_site(second_dir, new_site, previous_site=old_site, repo=repo, preview=True)
             self.assertTrue((new_site / "releases" / "1.0.0" / "index.html").is_file())
             self.assertTrue((new_site / "releases" / "1.0.1" / "index.html").is_file())
+            current = (new_site / "releases" / "1.0.1" / "index.html").read_text(encoding="utf-8")
+            self.assertIn("Fix terminal pane selection", current)
+            self.assertNotIn("Assemble versioned download pages", current)
             archive = (new_site / "archive" / "index.html").read_text(encoding="utf-8")
             self.assertIn("1.0.1", archive)
             self.assertIn("1.0.0", archive)
@@ -357,10 +390,10 @@ class SiteReleaseTests(unittest.TestCase):
         self.assertEqual(changes[0]["description"], "Add terminal controls")
 
     def test_publication_requires_matching_digest_but_preview_prints_review_digest(self):
-        repo = Path(__file__).resolve().parents[1]
+        repo = self.repo
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            release_dir = make_release(root / "public")
+            release_dir = make_release(root / "public", revision=self.revision)
             changes = site_release._git_changes(repo, json.loads((release_dir / "release.json").read_text())["revision"], "1.0.0")
             digest = site_release._changes_digest("1.0.0", changes)
             preview = site_release.build_site(release_dir, root / "preview", repo=repo, preview=True)
