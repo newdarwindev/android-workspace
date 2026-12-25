@@ -300,6 +300,10 @@ class SiteReleaseTests(unittest.TestCase):
             self.assertIn('href="latest/"', homepage)
             self.assertIn("android-workspace/releases/download/v1.0.0/", homepage)
             self.assertIn("View the full gallery and release notes", homepage)
+            self.assertNotIn("<script", homepage)
+            self.assertEqual(homepage.count('class="download-platform">Windows</span>'), 2)
+            self.assertEqual(homepage.count('class="gallery-teaser"'), 3)
+            self.assertEqual(homepage.count('class="gallery-teasers"'), 1)
             for name in site_release.SUPPLEMENTAL_ASSETS:
                 self.assertIn(f"releases/download/v1.0.0/{name}", page)
             self.assertIn("Copyright © 2026 Android Workspace contributors", page)

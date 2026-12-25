@@ -19,7 +19,7 @@ SITE_FILE = re.compile(
     r"(?:index\.html|releases\.json|atom\.xml|(?:archive|latest)/index\.html|assets/site\.(?:css|js)"
     r"|releases/[0-9]+\.[0-9]+\.[0-9]+(?:-preview\.[1-9][0-9]{0,4})?/(?:index\.html|notes\.md|gallery/[A-Za-z0-9_.-]+\.png))")
 BASE_FILES = {"index.html", "releases.json", "atom.xml", "latest/index.html", "archive/index.html",
-              "assets/site.css", "assets/site.js"}
+              "assets/site.css"}
 
 
 def site_digest(folder):
