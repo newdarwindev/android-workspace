@@ -26,6 +26,20 @@ class WindowsVerificationContractTests(unittest.TestCase):
         self.assertNotIn("$build.platform", VERIFY)
         self.assertNotIn("$build.architecture", VERIFY)
 
+    def test_preview_version_is_accepted_in_build_package_and_export_names(self):
+        version_re = re.compile(
+            r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-preview\.(0|[1-9][0-9]*))?$"
+        )
+        for value in ("1.0.0", "1.0.0-preview.1"):
+            self.assertRegex(value, version_re)
+        self.assertIn("'android-workspace-' + $build.version + '-windows-x86_64-setup.exe'", VERIFY)
+        self.assertIn("'android-workspace-' + $build.version + '-windows-x86_64.zip'", VERIFY)
+        self.assertIn("'synthetic-screenshots-' + $build.version + '-'", VERIFY)
+        for value in ("1.0.0-preview", "1.0.0-preview.x", "01.0.0-preview.1"):
+            self.assertNotRegex(value, version_re)
+        self.assertIn("(?:-preview\\.(0|[1-9][0-9]*))?$", VERIFY)
+        self.assertIn("@('--version')", VERIFY)
+
     def test_portable_archive_is_validated_before_safe_extraction(self):
         validate = VERIFY.index("function Read-And-ValidatePortableArchive")
         expand = VERIFY.index("function Expand-PortableSafely")

@@ -29,6 +29,29 @@ class Contracts(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
 
+    def test_preview_versions_sort_before_stable(self):
+        versions = ["1.0.0-preview.1", "1.0.0-preview.10", "1.0.0", "1.0.1-preview.1"]
+        self.assertEqual(sorted(reversed(versions), key=c.order), versions)
+        for version in versions:
+            c.check_ref(version, "a" * 40)
+        for bad in ("1.0.0-preview", "1.0.0-preview.0", "1.0.0-preview.01",
+                    "1.0.0-preview.65536", "1.0.0-rc.1", "1.0.0-preview.1/x"):
+            with self.subTest(version=bad), self.assertRaises(ValueError):
+                c.check_ref(bad, "a" * 40)
+
+    def test_import_requires_matching_flatpak_commit_and_branch(self):
+        commit = self.folder / "exported"
+        commit.write_text("a" * 64 + "\n")
+        ref = self.folder / "refs/heads/app/io.github.newdarwindev.AndroidWorkspace/x86_64/beta"
+        ref.parent.mkdir(parents=True)
+        ref.write_bytes(commit.read_bytes())
+        candidate.verify_flatpak_commit(self.folder, commit, "1.0.0-preview.1")
+        with self.assertRaises(ValueError):
+            candidate.verify_flatpak_commit(self.folder, commit, "1.0.0")
+        ref.write_text("b" * 64)
+        with self.assertRaises(ValueError):
+            candidate.verify_flatpak_commit(self.folder, commit, "1.0.0-preview.1")
+
     def test_verified_candidate(self):
         build = fixture(self.folder)
         self.assertEqual(c.verify_candidate(self.folder, "1.0.0", "a" * 40), build)
@@ -71,16 +94,17 @@ class Contracts(unittest.TestCase):
             c.digest(self.folder / "link")
 
     def test_owner_dispatch_only(self):
+        from src.desktop import __version__
         env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REPOSITORY": c.REPOSITORY,
                "GITHUB_SHA": "a" * 40, "GITHUB_REF": "refs/heads/main", "GITHUB_ACTOR_ID": str(c.OWNER),
                "GITHUB_TRIGGERING_ACTOR": "newdarwindev", "GITHUB_RUN_ID": "12"}
         def response(command, *args):
             return "a" * 40 if command == "rev-parse" else ""
         with patch.object(candidate, "git", side_effect=response):
-            candidate.trusted_checkout("1.0.0", "workflow_dispatch", env)
+            candidate.trusted_checkout(__version__, "workflow_dispatch", env)
             for key, val in env.items():
                 with self.subTest(field=key), self.assertRaises(ValueError):
-                    candidate.trusted_checkout("1.0.0", "workflow_dispatch", dict(env, **{key: val + "x"}))
+                    candidate.trusted_checkout(__version__, "workflow_dispatch", dict(env, **{key: val + "x"}))
 
     def test_disallowed_destinations(self):
         for host in ("github.com", "api.github.com", "pipelines.actions.githubusercontent.com",

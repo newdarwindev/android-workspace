@@ -597,6 +597,11 @@ function Invoke-PerUserInstallerCheck {
     if ((Invoke-ProcessCheck $uninstaller @('/S') $installDirectory $SandboxDirectory) -ne 0) {
         Stop-Verification 'uninstall_exit_failed'
     }
+    # The NSIS bootstrap process can exit while its temporary child finishes.
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while ((Test-Path -LiteralPath $installDirectory) -and [DateTime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 200
+    }
     if (Test-Path -LiteralPath $installDirectory) {
         Stop-Verification 'uninstall_left_install_directory'
     }
@@ -658,7 +663,7 @@ try {
     [void](Assert-NotReparsePoint $buildPath 'build_metadata_missing')
 
     $build = [System.IO.File]::ReadAllText($buildPath) | ConvertFrom-Json
-    if ($build.version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
+    if ($build.version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-preview\.(0|[1-9][0-9]*))?$' -or
         $build.revision -notmatch '^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$') {
         Stop-Verification 'build_metadata_invalid'
     }

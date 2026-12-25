@@ -28,9 +28,9 @@ def fail(message):
 
 
 def version_parts(version):
-    if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version):
-        fail("version must use numeric MAJOR.MINOR.PATCH form")
-    parts = tuple(int(part) for part in version.split("."))
+    if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-preview\.[1-9][0-9]{0,4})?", version):
+        fail("expected MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH-preview.N")
+    parts = tuple(int(part) for part in version.partition("-preview.")[0].split("."))
     if any(part > 65535 for part in parts):
         fail("version components must be at most 65535")
     return parts
@@ -208,7 +208,7 @@ def build(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--payload", required=True, type=Path, help="directory containing AndroidWorkspace.exe and runtime files")
-    parser.add_argument("--version", required=True, help="numeric MAJOR.MINOR.PATCH release version")
+    parser.add_argument("--version", required=True, help="stable or preview release version")
     parser.add_argument("--output", required=True, type=Path, help="directory for the installer and portable ZIP")
     args = parser.parse_args(argv)
     try:

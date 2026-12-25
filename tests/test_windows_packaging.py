@@ -101,6 +101,7 @@ class WindowsPackagingTests(unittest.TestCase):
 
     def test_version_format_and_bounds(self):
         self.assertEqual(package.version_parts("1.0.0"), (1, 0, 0))
+        self.assertEqual(package.version_parts("1.0.0-preview.1"), (1, 0, 0))
         for version in ("1.0", "v1.0.0", "01.0.0", "1.0.65536", "1.0.0-beta"):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 package.version_parts(version)

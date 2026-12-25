@@ -147,9 +147,15 @@ def validate_packages(assets, version, work):
     env = dict(os.environ, FLATPAK_USER_DIR=str(home), XDG_DATA_HOME=str(work / "data"))
     run("flatpak", "--user", "list", "--app", env=env)
     run("flatpak", "build-import-bundle", repo, packages["linux-flatpak"], env=env)
-    rebuilt = work / "roundtrip.flatpak"
-    run("flatpak", "build-bundle", repo, rebuilt, "io.github.newdarwindev.AndroidWorkspace", "stable", env=env)
-    require(c.digest(rebuilt) == c.digest(packages["linux-flatpak"]), "Flatpak round trip changed")
+    verify_flatpak_commit(repo, work / "flatpak-commit", version)
+
+
+def verify_flatpak_commit(repo, original, version):
+    branch = "beta" if c.is_preview(version) else "stable"
+    ref = repo / "refs/heads/app/io.github.newdarwindev.AndroidWorkspace/x86_64" / branch
+    expected = c.safe_file(original, 128).read_text("ascii").strip()
+    actual = c.safe_file(ref, 128).read_text("ascii").strip()
+    require(c.SHA256.fullmatch(expected) and expected == actual, "Flatpak content changed during import")
 
 
 def records(output, working, cache, version, revision, event, screenshots):
@@ -207,7 +213,8 @@ def main():
         assets = working / "assets"
         for target in ("linux", "windows"):
             run("python3", "-B", f"packaging/{target}/package.py", "--version", args.version,
-                "--payload", working / target, "--output", assets)
+                "--payload", working / target, "--output", assets,
+                env=dict(os.environ, AW_FLATPAK_COMMIT=str(working / "flatpak-commit")))
         validate_packages(assets, args.version, working)
         records(assets, working, cache, args.version, revision, event, screenshots)
         require(not git("status", "--porcelain", "--untracked-files=all"), "Build modified the checkout")

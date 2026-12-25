@@ -10,7 +10,7 @@ from pathlib import Path
 REPOSITORY = "newdarwindev/android-workspace"
 OWNER = 329000935
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = re.compile(r"(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}")
+VERSION = re.compile(r"(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}(?:-preview\.[1-9][0-9]{0,4})?")
 COMMIT = re.compile("[0-9a-f]{40}")
 SHA256 = re.compile("[0-9a-f]{64}")
 PACKAGES = {
@@ -50,9 +50,20 @@ def require(value, message):
 
 
 def check_ref(version, revision):
-    require(isinstance(version, str) and VERSION.fullmatch(version), "Expected an unprefixed stable version")
+    require(isinstance(version, str) and VERSION.fullmatch(version), "Expected a stable or preview version without v")
     require(isinstance(revision, str) and COMMIT.fullmatch(revision), "Expected a full Git commit")
-    require(all(int(i) <= 65535 for i in version.split(".")), "Version does not fit Windows fields")
+    require(all(int(i) <= 65535 for i in version.replace("-preview.", ".").split(".")), "Version does not fit Windows fields")
+
+
+def is_preview(version):
+    require(VERSION.fullmatch(version), "Invalid version")
+    return "-preview." in version
+
+
+def order(version):
+    require(VERSION.fullmatch(version), "Invalid version")
+    base, _, number = version.partition("-preview.")
+    return (*map(int, base.split(".")), int(not number), int(number or 0))
 
 
 def names(version):

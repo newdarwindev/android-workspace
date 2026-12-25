@@ -36,8 +36,8 @@ def fail(message):
 
 
 def validate_version(value):
-    if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", value):
-        fail("version must use numeric MAJOR.MINOR.PATCH form")
+    if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-preview\.[1-9][0-9]{0,4})?", value):
+        fail("expected MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH-preview.N")
     return value
 
 
@@ -228,7 +228,7 @@ def make_deb(root, payload, files, version, destination):
         control = Path(td) / "control"
         control.mkdir()
         (control / "control").write_text(
-            "Package: android-workspace\nVersion: " + version + "\nArchitecture: amd64\n"
+            "Package: android-workspace\nVersion: " + version.replace("-preview.", "~preview.") + "\nArchitecture: amd64\n"
             "Maintainer: Android Workspace contributors\nSection: utils\nPriority: optional\n"
             "Depends: adb, avahi-utils, libnotify-bin, network-manager, openssh-client, python3, python3-gi, gir1.2-gtk-3.0, gir1.2-vte-2.91, python3-xlib, scrcpy, systemd, tmux, xdotool, xfce4-session, xfconf, xfwm4\n"
             "Description: Android device workspace dashboard\n Dashboard, mirrors and terminal sessions for Android devices.\n", encoding="utf-8")
@@ -291,10 +291,20 @@ def make_flatpak(root, payload, files, version, output):
         validator = []
         if os.environ.get("AW_CONTAINER_BUILD") == "1" and Path("/.dockerenv").is_file():
             validator = ["--disable-sandbox"]
+        branch = "beta" if "-preview." in version else "stable"
         subprocess.run([flatpak, "build-export", *validator, "--arch=x86_64",
-                        str(repo), str(appdir), "stable"], check=True)
+                        str(repo), str(appdir), branch], check=True)
+        # Compare exported and re-imported OSTree commits. Bundle compression
+        # and container metadata may differ for the same underlying content.
+        if record := os.environ.get("AW_FLATPAK_COMMIT"):
+            ref = repo / "refs/heads/app" / APP_ID / ARCH / branch
+            commit = ref.read_text("ascii").strip()
+            if not re.fullmatch(r"[0-9a-f]{64}", commit):
+                fail("invalid exported Flatpak commit")
+            with Path(record).open("x", encoding="ascii") as output_ref:
+                output_ref.write(commit + "\n")
         tmp_bundle = temp / output.name
-        subprocess.run([flatpak, "build-bundle", str(repo), str(tmp_bundle), APP_ID, "stable"], check=True)
+        subprocess.run([flatpak, "build-bundle", str(repo), str(tmp_bundle), APP_ID, branch], check=True)
         if not tmp_bundle.is_file() or not tmp_bundle.stat().st_size:
             fail("flatpak did not produce a bundle")
         os.replace(tmp_bundle, output)
