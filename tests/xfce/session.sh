@@ -21,6 +21,7 @@ exec dbus-run-session -- bash -eu -c '
   for i in {1..40};do wmctrl -d 2>/dev/null | grep -q "Spare" && break; sleep .12;done
   wmctrl -d
   /usr/bin/python3 -Bu -m unittest -v \
-    test_diagnostics test_events test_logic test_tmux test_wireless test_xfce_harness
+    test_diagnostics test_events test_logic test_tmux test_wireless test_xfce_harness \
+    test_layout test_mux_layout test_console test_screen test_legacy_install
   /usr/bin/python3 -Bu tests/xfce/display_scenario.py
 '

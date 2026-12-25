@@ -129,7 +129,7 @@ import os
 import sys
 
 args = sys.argv[1:]
-qt_modes = {"--version", "--self-test", "--capture-synthetic", "--import-identities", "--dashboard", "--verify-live"}
+qt_modes = {"--version", "--self-test", "--capture-synthetic", "--import-identities", "--dashboard", "--verify-live", "--desktop-check"}
 use_qt = any(arg in qt_modes for arg in args)
 qt_args = [arg for arg in args if arg != "--dashboard"]
 legacy = "/usr/lib/android-workspace/legacy/src/android_workspace"
@@ -273,7 +273,7 @@ def write_flatpak_tree(root, payload, files, version, appdir):
     launcher.write_text("#!/bin/sh\nexec /app/lib/android-workspace/bin/android-workspace \"$@\"\n", encoding="utf-8")
     launcher.chmod(0o755)
     metadata_file = appdir / "metadata"
-    metadata_file.write_text("""[Application]\nname=io.github.newdarwindev.AndroidWorkspace\nruntime=org.freedesktop.Platform/x86_64/25.08\nsdk=org.freedesktop.Sdk/x86_64/25.08\ncommand=android-workspace\n\n[Context]\nshared=network\nsockets=wayland;fallback-x11;\ndevices=dri;\n""", encoding="utf-8")
+    metadata_file.write_text("""[Application]\nname=io.github.newdarwindev.AndroidWorkspace\nruntime=org.freedesktop.Platform/x86_64/25.08\nsdk=org.freedesktop.Sdk/x86_64/25.08\ncommand=android-workspace\n\n[Context]\nshared=network\nsockets=wayland;fallback-x11;\ndevices=dri;\n\n[Session Bus Policy]\norg.gnome.ScreenSaver=talk\n""", encoding="utf-8")
     (appdir / "files/share/applications").mkdir(parents=True, exist_ok=True)
     desktop = appdir / "files/share/applications" / (APP_ID + ".desktop")
     desktop.write_text("""[Desktop Entry]\nType=Application\nName=Android Workspace\nComment=Show Android screens and terminal sessions\nExec=android-workspace\nIcon=io.github.newdarwindev.AndroidWorkspace\nTerminal=false\nCategories=Utility;\nStartupNotify=true\n""", encoding="utf-8")
@@ -292,6 +292,7 @@ def make_flatpak(root, payload, files, version, output):
         appdir = temp / "appdir"
         write_flatpak_tree(root, payload, files, version, appdir)
         repo = temp / "repo"
+        subprocess.run([flatpak, "build-finish", "--command=android-workspace", str(appdir)], check=True)
         subprocess.run([flatpak, "build-export", "--arch=x86_64", str(repo), str(appdir), "stable"], check=True)
         tmp_bundle = temp / output.name
         subprocess.run([flatpak, "build-bundle", str(repo), str(tmp_bundle), APP_ID, "stable"], check=True)

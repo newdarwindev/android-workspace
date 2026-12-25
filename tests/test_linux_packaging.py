@@ -131,7 +131,7 @@ class LinuxPackagingTests(unittest.TestCase):
         self.assertFalse(any("__pycache__" in name or name.endswith((".pyc", ".pyo")) for name in names))
         self.assertIn("usr/lib/android-workspace/backup-user-state.py", names)
         launcher = tf.extractfile("usr/bin/android-workspace").read().decode("utf-8")
-        self.assertIn('qt_modes = {"--version", "--self-test", "--capture-synthetic", "--import-identities", "--dashboard", "--verify-live"}', launcher)
+        self.assertIn('qt_modes = {"--version", "--self-test", "--capture-synthetic", "--import-identities", "--dashboard", "--verify-live", "--desktop-check"}', launcher)
         self.assertIn('"xfce" not in desktops.casefold()', launcher)
         self.assertIn('legacy + "/launch.py"', launcher)
         self.assertIn('arg for arg in args if arg != "--dashboard"', launcher)
@@ -176,9 +176,10 @@ class LinuxPackagingTests(unittest.TestCase):
             linux_package.make_flatpak(ROOT, self.payload, linux_package.payload_files(self.payload)[1],
                                        "1.0.0", self.output / "out.flatpak")
             commands = [call.args[0] for call in run.call_args_list]
-        self.assertEqual([cmd[1] for cmd in commands], ["build-export", "build-bundle"])
-        self.assertIn("--arch=x86_64", commands[0])
-        self.assertEqual(commands[0][-1], "stable")
+        self.assertEqual([cmd[1] for cmd in commands], ["build-finish", "build-export", "build-bundle"])
+        self.assertIn("--command=android-workspace", commands[0])
+        self.assertIn("--arch=x86_64", commands[1])
+        self.assertEqual(commands[2][-1], "stable")
         self.assertEqual(commands[1][-1], "stable")
 
 
