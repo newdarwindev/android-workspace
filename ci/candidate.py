@@ -140,9 +140,16 @@ def validate_packages(assets, version, work):
     with tarfile.open(packages["linux-portable"], "r:gz") as portable:
         portable.extractall(work / "portable", filter="data")
     run(work / f"portable/android-workspace-{version}-linux-x86_64/bin/android-workspace", "--self-test")
-    repo = work / "flatpak-check"
-    run("flatpak", "build-import-bundle", repo, packages["linux-flatpak"])
-    run("flatpak", "build-update-repo", repo)
+    # Initialize a separate unprivileged installation. Only the private OSTree
+    # repository is used, so no live session or system installation is needed.
+    home = work / "flatpak-check"
+    repo = home / "repo"
+    env = dict(os.environ, FLATPAK_USER_DIR=str(home), XDG_DATA_HOME=str(work / "data"))
+    run("flatpak", "--user", "list", "--app", env=env)
+    run("flatpak", "build-import-bundle", repo, packages["linux-flatpak"], env=env)
+    rebuilt = work / "roundtrip.flatpak"
+    run("flatpak", "build-bundle", repo, rebuilt, "io.github.newdarwindev.AndroidWorkspace", "stable", env=env)
+    require(c.digest(rebuilt) == c.digest(packages["linux-flatpak"]), "Flatpak round trip changed")
 
 
 def records(output, working, cache, version, revision, event, screenshots):
