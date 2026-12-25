@@ -50,6 +50,7 @@ version versioned download downloads page pages synthetic visual changelog packa
 stable outstanding unsigned checks preview previews formats beta content during promote promotion public record report
 parent directories clean homepage updates separate protected tag display screenshot labels gallery link isolate published
 pass silent switch when verifying correction first notice
+debian-compatible headers long paths worker memory builds host pressure
 annotated architecture bind candidate captures check clients collect colors commits comparisons copies count decoders diagnostics
 directory disposable embed evidence existing export fictional file final finish five fixtures fonts fresh gate handle hold
 icon icons identities import include incompatible incomplete inputs inside installation installed installs integrity job keys

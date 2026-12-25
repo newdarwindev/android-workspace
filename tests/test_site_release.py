@@ -377,6 +377,16 @@ class SiteReleaseTests(unittest.TestCase):
         self.assertNotIn("ExampleName", json.dumps(changes))
         self.assertIn(site_release.FALLBACK_DESCRIPTIONS["Features"], json.dumps(changes))
 
+    def test_reviewed_archive_and_memory_descriptions_still_filter_private_details(self):
+        for text in ("Use Debian-compatible archive headers for long runtime paths",
+                     "Limit worker memory and stop builds under host pressure"):
+            with self.subTest(text=text):
+                title = "fix(build): " + text
+                self.assertEqual(site_release._safe_change_text(title, "", "Fixes"), text)
+                for extra in (" on ExampleName", " for 192.0.2.18", " at /private/file", " (serial 1234)"):
+                    self.assertEqual(site_release._safe_change_text(title + extra, "", "Fixes"),
+                                     site_release.FALLBACK_DESCRIPTIONS["Fixes"])
+
     def test_preview_version_sorting_and_changelog_tag_selection(self):
         self.assertLess(site_release._version_key("1.0.0-preview.2"), site_release._version_key("1.0.0-preview.10"))
         self.assertLess(site_release._version_key("1.0.0-preview.10"), site_release._version_key("1.0.0"))
