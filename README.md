@@ -6,7 +6,7 @@ Tile your Android screens side by side and keep an SSH shell, system monitor and
 
 **[Get the public preview](https://newdarwindev.github.io/android-workspace/) · [Changelog and synthetic screenshots](https://newdarwindev.github.io/android-workspace/latest/) · [GitHub releases](https://github.com/newdarwindev/android-workspace/releases)**
 
-Version **1.0.0-preview.1** is for evaluation. Stable 1.0.0 and automatic updates are on hold while [live checks](docs/releases/1.0.0-preview.1.md) remain open on all three targets.
+Version **1.0.0-preview.2** is for evaluation. Stable 1.0.0 and automatic updates are on hold while [live checks](docs/releases/1.0.0-preview.2.md) remain open on all three targets.
 
 ## Choose a package
 

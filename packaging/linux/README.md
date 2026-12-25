@@ -8,7 +8,7 @@ Flatpak packaging also needs the `flatpak` command on the build host; it exports
 an already staged app directory and does not compile with an SDK in a sandbox.
 The Flatpak uses `org.freedesktop.Platform//25.08`. Preview bundles use the `beta`
 branch and stable bundles use `stable`. Install the verified file with
-`flatpak install --user --bundle ./android-workspace-1.0.0-preview.1-linux-x86_64.flatpak`.
+`flatpak install --user --bundle ./android-workspace-1.0.0-preview.2-linux-x86_64.flatpak`.
 Run the preview with `flatpak run --user --branch=beta io.github.newdarwindev.AndroidWorkspace`.
 To upgrade, download and verify the next bundle and install it in the same scope.
 This single-file distribution has no remote update feed.
