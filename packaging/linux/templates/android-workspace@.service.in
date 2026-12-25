@@ -1,0 +1,21 @@
+[Unit]
+Wants=android-workspace-hub.service
+After=android-workspace-hub.service
+Description=Android USB mirrors and SSH terminals on X display %i
+StartLimitIntervalSec=90
+StartLimitBurst=10
+
+[Service]
+Type=simple
+Environment=XDG_SESSION_TYPE=x11 GDK_BACKEND=x11
+Environment=PATH=/usr/bin:/bin
+EnvironmentFile=%t/android-workspace/display-%i.env
+WorkingDirectory=@APP_SOURCE_DIR@
+ExecCondition=/usr/bin/test -S /tmp/.X11-unix/X%i
+ExecStart=/usr/bin/python3 -Bu @APP_SOURCE_DIR@/dashboard.py
+UMask=0077
+Restart=on-failure
+RestartSec=4
+TimeoutStopSec=12
+KillMode=mixed
+NoNewPrivileges=yes

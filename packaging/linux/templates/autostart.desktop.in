@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Android Workspace
+Comment=Reconnect USB and enrolled Wi-Fi phones and their SSH terminals on this display
+TryExec=android-workspace
+Exec=android-workspace --autostart
+Icon=android-workspace
+OnlyShowIn=XFCE;
+Terminal=false
+StartupNotify=false
+X-GNOME-Autostart-enabled=true

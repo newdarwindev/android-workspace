@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Android Workspace
+Comment=Show USB and paired Wi-Fi screens and SSH terminals
+TryExec=android-workspace
+Exec=android-workspace
+Icon=android-workspace
+Terminal=false
+Categories=Utility;
+Keywords=Android;scrcpy;ADB;USB;SSH;phone;
+StartupNotify=false

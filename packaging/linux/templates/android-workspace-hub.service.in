@@ -1,0 +1,14 @@
+[Unit]
+Wants=android-workspace-tmux.service
+After=android-workspace-tmux.service
+Description=USB and paired Wi-Fi device registry and desktop connection notifications
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -Bu @APP_SOURCE_DIR@/hub.py
+Environment=PATH=/usr/bin:/bin
+WorkingDirectory=@APP_SOURCE_DIR@
+UMask=0077
+Restart=on-failure
+RestartSec=4
+NoNewPrivileges=yes

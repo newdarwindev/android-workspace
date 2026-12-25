@@ -1,0 +1,14 @@
+[Unit]
+Description=Persistent tmux server for Android phones
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/tmux -L android -f @APP_SOURCE_DIR@/tmux.conf -D
+Environment=PATH=/usr/bin:/bin
+Environment=LANG=C.UTF-8
+UnsetEnvironment=TMUX TMUX_TMPDIR
+WorkingDirectory=%h
+UMask=0077
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
