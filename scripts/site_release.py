@@ -78,9 +78,11 @@ CATEGORIES = {
 }
 MAX_RELEASE_JSON = 256 * 1024
 MAX_SCREENSHOT_BYTES = 12 * 1024 * 1024
+EXPECTED_SCREENSHOTS = 78
 MAX_SCREENSHOT_DIMENSION = 8000
 MAX_SCREENSHOT_PIXELS = 12_000_000
 MAX_NOTE_CHARS = 800
+LIVE_SCENARIO_LABEL = "Live device and workspace checks"
 
 
 class ReleaseError(ValueError):
@@ -243,7 +245,9 @@ def validate_release(release_dir: Path) -> dict:
         platform = item.get("platform")
         if not isinstance(platform, str) or platform not in PLATFORMS or checked.get(platform):
             _fail("live test platform must use a generic supported label")
-        scenario = _text(item.get("scenario"), "live test scenario", 100)
+        # Keep any source-side scenario details out of public output. The
+        # release record carries only the count and this fixed description.
+        _text(item.get("scenario"), "live test scenario", 100)
         phones = item.get("phones")
         passed = item.get("passed")
         if isinstance(phones, bool) or not isinstance(phones, int) or phones < 2 or passed is not True:
@@ -253,8 +257,8 @@ def validate_release(release_dir: Path) -> dict:
         _fail("live_tests must include a passing test for each supported platform")
 
     raw_shots = release.get("screenshots")
-    if not isinstance(raw_shots, list) or not raw_shots:
-        _fail("screenshots must contain at least one approved synthetic PNG")
+    if not isinstance(raw_shots, list) or len(raw_shots) != EXPECTED_SCREENSHOTS:
+        _fail(f"screenshots must contain the complete {EXPECTED_SCREENSHOTS}-image synthetic gallery")
     screenshots: list[dict] = []
     shot_paths: set[str] = set()
     shot_names: set[str] = set()
@@ -277,12 +281,20 @@ def validate_release(release_dir: Path) -> dict:
         scenario = _text(item.get("scenario"), "screenshot scenario", 100)
         caption = _text(item.get("caption"), "screenshot caption", 180)
         alt = _text(item.get("alt"), "screenshot alt text", 220)
-        screenshots.append({"path": rel, "platform": platform, "scenario": scenario, "caption": caption, "alt": alt, "width": width, "height": height})
+        changed = item.get("changed")
+        if changed is not None and not isinstance(changed, bool):
+            _fail("screenshot changed flag must be a boolean or null")
+        screenshots.append({"path": rel, "platform": platform, "scenario": scenario, "caption": caption, "alt": alt,
+                            "width": width, "height": height, "changed": changed})
         shot_paths.add(rel)
         shot_names.add(basename)
 
+    checked_live = []
+    for item in live_tests:
+        checked_live.append({"platform": item["platform"], "phones": item["phones"],
+                             "scenario": LIVE_SCENARIO_LABEL, "passed": True})
     return {"schema": 1, "version": version, "revision": revision, "date": date.isoformat(), "files": files,
-            "screenshots": screenshots, "live_tests": [{"platform": p, "passed": True} for p in sorted(PLATFORMS)]}
+            "screenshots": screenshots, "live_tests": sorted(checked_live, key=lambda item: item["platform"])}
 
 
 def _safe_change_text(subject: str, body: str, category: str) -> str:
@@ -497,8 +509,16 @@ def _render_notes(notes: dict[str, list[str]], changes: list[dict[str, str]]) ->
     return "".join(parts)
 
 
-def _release_notes_markdown(notes: dict[str, list[str]], changes: list[dict[str, str]]) -> str:
+def _release_notes_markdown(release: dict, notes: dict[str, list[str]], changes: list[dict[str, str]]) -> str:
     sections = []
+    sections.append(
+        f"## Release record\n- Version: {release['version']}\n- Published: {release['date']}\n"
+        f"- Source revision: `{release['revision']}`"
+    )
+    sections.append("## Live validation\n" + "\n".join(
+        f"- {item['platform']}: {item['phones']} phones; {item['scenario']}."
+        for item in release["live_tests"]
+    ))
     for heading in SECTIONS:
         bullets = notes.get(heading, [])
         if bullets:
@@ -512,26 +532,51 @@ def _release_notes_markdown(notes: dict[str, list[str]], changes: list[dict[str,
     return "\n\n".join(sections) + "\n"
 
 
+def _change_badge(changed: bool | None, first_release: bool = False) -> str:
+    if changed is None:
+        if first_release:
+            return '<span class="image-change image-change-unknown">First release</span>'
+        return '<span class="image-change image-change-unknown">Comparison unavailable</span>'
+    if changed:
+        return '<span class="image-change image-change-yes">Changed in this release</span>'
+    return '<span class="image-change image-change-no">No pixel change</span>'
+
+
 def _release_page(release: dict, notes: dict[str, list[str]], changes: list[dict[str, str]]) -> str:
     version, date = release["version"], release["date"]
-    live_platforms = ", ".join(sorted(item["platform"] for item in release["live_tests"]))
+    first_release = version == "1.0.0"
+    live_checks = "".join(
+        f'<li><strong>{_h(item["platform"])}</strong><span>{item["phones"]} phones · {_h(item["scenario"])}</span></li>'
+        for item in release["live_tests"]
+    )
     assets = []
     for file in release["files"]:
         platform, label = _asset_label(file["name"])
         recommended = '<span class="recommend-tag">Recommended</span>' if _recommended(file["name"]) else ""
         assets.append(f'<tr><td>{_h(platform)}</td><td><strong>{_h(label)}</strong> {recommended}<br><code>{_h(file["name"])}</code></td><td>{file["size"]:,} bytes<br><code>{_h(file["sha256"])}</code></td><td><a class="asset-download" href="{_h(_assets_url(version, file["name"]))}">Download</a></td></tr>')
-    shots = []
-    for shot in release["screenshots"]:
+    def figure(shot: dict, featured: bool = False) -> str:
         local = "/".join(_h(piece) for piece in PurePosixPath(shot["path"]).parts)
-        shots.append(f'<figure class="gallery-figure"><img src="{local}" alt="{_h(shot["alt"])}" width="{shot["width"]}" height="{shot["height"]}"><figcaption><strong>{_h(shot["caption"])}</strong><p>{_h(shot["scenario"])}</p><span>{_h(shot["platform"])}</span></figcaption></figure>')
+        loading = "eager" if featured else "lazy"
+        markers = ('<span class="hero-marker hero-marker-one" aria-hidden="true">01</span><span class="hero-marker hero-marker-two" aria-hidden="true">02</span>' if featured else "")
+        return f'<figure class="gallery-figure{" gallery-featured" if featured else ""}"><div class="gallery-image"><img src="{local}" alt="{_h(shot["alt"])}" width="{shot["width"]}" height="{shot["height"]}" loading="{loading}" decoding="async"><a class="full-size-link" href="{local}" aria-label="Open full-size image: {_h(shot["caption"])}">Open full-size image</a>{markers}</div><figcaption><strong>{_h(shot["caption"])}</strong><p>{_h(shot["scenario"])}</p><span>{_h(shot["platform"])}</span>{_change_badge(shot.get("changed"), first_release)}</figcaption></figure>'
+    ordered_shots = release["screenshots"]
+    featured = figure(ordered_shots[0], featured=True)
+    remaining = ordered_shots[1:]
+    changed_shots = [shot for shot in remaining if shot.get("changed") is True]
+    unchanged_shots = [shot for shot in remaining if shot.get("changed") is False]
+    unreviewed_shots = [shot for shot in remaining if shot.get("changed") is None]
+    visible_gallery = "".join(figure(shot) for shot in changed_shots + unreviewed_shots)
+    unchanged_gallery = "".join(figure(shot) for shot in unchanged_shots)
+    unchanged_section = (f'<details class="unchanged-gallery"><summary>Show {len(unchanged_shots)} unchanged views</summary><div class="gallery-page-grid">{unchanged_gallery}</div></details>' if unchanged_shots else "")
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Android Workspace {version} release notes and downloads."><title>Android Workspace {version} — Release notes</title><link rel="stylesheet" href="../../assets/site.css"></head>
 <body><a class="skip-link" href="#main">Skip to content</a><header class="site-header wrap"><a class="brand" href="../../"><span class="brand-mark" aria-hidden="true">A</span><span>Android <b>Workspace</b></span></a><nav aria-label="Main navigation"><a href="../../#download">Download</a><a href="../../archive/">Archive</a><a href="../../atom.xml">Atom feed</a><a class="repo-link" href="{REPO_URL}">GitHub ↗</a></nav></header>
 <main id="main" class="subpage wrap"><p class="subpage-kicker">Release journal · {version}</p><h1>Make room<br><em>for the work.</em></h1><p class="sublede">Android Workspace {version} brings a more considered way to view Android screens, organize terminal panes, and keep useful controls close at hand.</p>
-<div class="release-summary"><div class="summary-cell"><span>Version</span><strong>{version}</strong></div><div class="summary-cell"><span>Published</span><strong>{_h(_short_date(date))}</strong></div><div class="summary-cell"><span>Live validation</span><strong>Summary recorded for {_h(live_platforms)}</strong></div></div>
+<div class="release-summary"><div class="summary-cell"><span>Version</span><strong>{version}</strong></div><div class="summary-cell"><span>Published</span><strong>{_h(_short_date(date))}</strong></div><div class="summary-cell"><span>Source revision</span><code>{_h(release["revision"])}</code></div></div>
+<section class="live-validation" aria-labelledby="live-validation-title"><h2 id="live-validation-title">Live validation</h2><p>Passing workspace checks were recorded for each supported desktop.</p><ul>{live_checks}</ul></section>
 <div class="notes-grid">{_render_notes(notes, changes)}</div>
-<section class="gallery-section"><h2>A closer look</h2><p class="sublede">Synthetic test images show the interface with fictional example content.</p><div class="gallery-page-grid">{''.join(shots)}</div></section>
-<section class="release-assets"><h2>Downloads</h2><p class="sublede">Choose one of the five release formats. Verify the listed SHA-256 digest after download.</p><table class="asset-table"><thead><tr><th>Platform</th><th>Format</th><th>Size · SHA-256</th><th></th></tr></thead><tbody>{''.join(assets)}</tbody></table></section>
+<section class="gallery-section" aria-labelledby="gallery-title"><h2 id="gallery-title">A closer look</h2><p class="sublede">Synthetic test images show the interface with fictional example content. Each image opens at full size.</p><div class="gallery-featured-wrap">{featured}<ol class="feature-key"><li><span>01</span>Screen tiles share one workspace view.</li><li><span>02</span>Terminal tools stay beside the screens.</li></ol></div><div class="gallery-page-grid">{visible_gallery}</div>{unchanged_section}</section>
+<section class="release-assets"><h2>Downloads</h2><p class="sublede">Choose one of the five release formats. Verify the listed SHA-256 digest after download.</p><p class="install-notes-link"><a href="notes.md">Read install and migration notes</a></p><table class="asset-table"><thead><tr><th>Platform</th><th>Format</th><th>Size · SHA-256</th><th></th></tr></thead><tbody>{''.join(assets)}</tbody></table></section>
 <section class="release-evidence"><h2>Integrity and source files</h2><p class="sublede">Release records and component source references accompany the five packages.</p><ul>{''.join(f'<li><a href="{_h(_release_asset_url(version, name))}">{_h(label)}</a></li>' for name, label in RELEASE_DOCUMENT_LINKS)}</ul><p class="copyright-note">Copyright © 2026 Android Workspace contributors. All rights reserved. Component licensing and third-party notices are listed in components.json.</p></section>
 <p><a class="release-notes-file" href="notes.md">Download these release notes as Markdown</a></p><a class="back-link" href="../../">← Back to the release journal</a></main>
 <footer class="site-footer wrap"><a class="brand" href="../../"><span class="brand-mark" aria-hidden="true">A</span><span>Android <b>Workspace</b></span></a><p>Thoughtful tools for working across Android screens.</p><div class="footer-links"><a href="../../atom.xml">Atom updates</a><a href="{REPO_URL}">Project on GitHub ↗</a></div><small>{_h(_short_date(date))}</small></footer></body></html>'''
@@ -745,7 +790,7 @@ def build_site(
     for shot in release["screenshots"]:
         shot["path"] = "gallery/" + PurePosixPath(shot["path"]).name
     page = _release_page(release, notes, changes)
-    notes_markdown = _release_notes_markdown(notes, changes)
+    notes_markdown = _release_notes_markdown(release, notes, changes)
     _check_output_file(version_dir / "index.html")
     _check_output_file(version_dir / "notes.md")
     (version_dir / "index.html").write_text(page, encoding="utf-8")
@@ -755,6 +800,11 @@ def build_site(
     (output / "archive" / "index.html").write_text(_archive_page(releases), encoding="utf-8")
     _check_output_file(output / "index.html")
     (output / "index.html").write_text(_home_page(template.read_text(encoding="utf-8"), release), encoding="utf-8")
+    _ensure_output_dir(output / "latest", output)
+    latest_target = f"../releases/{release['version']}/"
+    latest_page = f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta http-equiv="refresh" content="0; url={latest_target}"><link rel="canonical" href="{latest_target}"><title>Latest Android Workspace release</title><link rel="stylesheet" href="../assets/site.css"></head><body><main id="main" class="subpage wrap"><h1>Opening Android Workspace {release['version']}</h1><p><a href="{latest_target}">Continue to the latest release notes and gallery.</a></p></main><script>location.replace({json.dumps(latest_target)});</script></body></html>'''
+    _check_output_file(output / "latest" / "index.html")
+    (output / "latest" / "index.html").write_text(latest_page, encoding="utf-8")
     public_releases = [{"version": item["version"], "date": item["date"], "files": item.get("files", []), "screenshots": item.get("screenshots", []), "changes": item.get("changes", [])} for item in releases]
     current_index = next(index for index, item in enumerate(public_releases) if item["version"] == release["version"])
     public_releases[current_index]["changes"] = changes

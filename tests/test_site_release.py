@@ -27,6 +27,21 @@ def make_release(root: Path, version: str = "1.0.0", revision: str | None = None
         revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[1], check=True, capture_output=True, text=True).stdout.strip()
     (root / "screenshots").mkdir(exist_ok=True)
     (root / "screenshots" / "workspace.png").write_bytes(_png())
+    screenshots = [{
+        "path": "screenshots/workspace.png",
+        "platform": "Bazzite Desktop",
+        "scenario": "Four synthetic screens",
+        "caption": "A balanced multi-screen layout",
+        "alt": "Four fictional screen tiles with colored abstract previews and terminal panes.",
+    }]
+    for index in range(1, site_release.EXPECTED_SCREENSHOTS):
+        filename = f"capture-{index:02d}.png"
+        (root / "screenshots" / filename).write_bytes(_png())
+        screenshots.append({
+            "path": f"screenshots/{filename}", "platform": "Cross-platform",
+            "scenario": "Synthetic layout", "caption": f"Synthetic layout {index}",
+            "alt": "Fictional interface panels arranged beside terminal controls.",
+        })
     suffixes = site_release.ASSET_SUFFIXES
     manifest = {
         "schema": 1,
@@ -37,13 +52,7 @@ def make_release(root: Path, version: str = "1.0.0", revision: str | None = None
             {"name": f"android-workspace-{version}-{suffix}", "sha256": f"{i + 1:064x}", "size": 123456 + i}
             for i, suffix in enumerate(suffixes)
         ],
-        "screenshots": [{
-            "path": "screenshots/workspace.png",
-            "platform": "Bazzite Desktop",
-            "scenario": "Four synthetic screens",
-            "caption": "A balanced multi-screen layout",
-            "alt": "Four fictional screen tiles with colored abstract previews and terminal panes.",
-        }],
+        "screenshots": screenshots,
         "live_tests": [
             {"platform": "Linux XFCE", "scenario": "Launch and reconnect", "phones": 2, "passed": True},
             {"platform": "Bazzite Desktop", "scenario": "Touch and terminal panes", "phones": 2, "passed": True},
@@ -55,15 +64,17 @@ def make_release(root: Path, version: str = "1.0.0", revision: str | None = None
 
 
 class SiteReleaseTests(unittest.TestCase):
-    def test_validate_exact_release_contract_and_drop_phone_counts(self):
+    def test_validate_exact_release_contract_keeps_safe_live_counts(self):
         with tempfile.TemporaryDirectory() as temp:
             release_dir = make_release(Path(temp) / "public")
             release = site_release.validate_release(release_dir)
             self.assertEqual(release["version"], "1.0.0")
             self.assertEqual(len(release["files"]), 5)
-            self.assertEqual(len(release["screenshots"]), 1)
+            self.assertEqual(len(release["screenshots"]), site_release.EXPECTED_SCREENSHOTS)
             self.assertEqual(len(release["live_tests"]), 3)
-            self.assertNotIn("phones", json.dumps(release))
+            self.assertEqual({item["phones"] for item in release["live_tests"]}, {2})
+            self.assertEqual({item["scenario"] for item in release["live_tests"]}, {site_release.LIVE_SCENARIO_LABEL})
+            self.assertNotIn("Launch and reconnect", json.dumps(release))
 
     def test_rejects_missing_assets_and_unsupported_filename(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -144,27 +155,47 @@ class SiteReleaseTests(unittest.TestCase):
         repo = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as temp:
             release_dir = make_release(Path(temp) / "public")
+            manifest_path = release_dir / "release.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["screenshots"][1]["changed"] = True
+            manifest["screenshots"][2]["changed"] = False
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
             output = Path(temp) / "site"
             notes = repo / "docs" / "releases" / "1.0.0.md"
             summary = site_release.build_site(release_dir, output, notes_file=notes, repo=repo, preview=True)
             page = (output / "releases" / "1.0.0" / "index.html").read_text(encoding="utf-8")
             self.assertEqual(summary["files"], 5)
-            self.assertEqual(summary["screenshots"], 1)
+            self.assertEqual(summary["screenshots"], site_release.EXPECTED_SCREENSHOTS)
             self.assertIn("keep a backup of your per-user Android Workspace settings", page)
-            self.assertIn("Summary recorded for Bazzite Desktop, Linux XFCE, Windows", page)
+            self.assertIn("Source revision", page)
+            self.assertIn(json.loads((release_dir / "release.json").read_text())["revision"], page)
+            self.assertIn("Live device and workspace checks", page)
+            self.assertIn("2 phones", page)
             self.assertIn("Changes from the reviewed Git history", page)
             self.assertIn("Support Shift-click to show multiple phone terminal panes", page)
             self.assertIn("Assemble versioned download pages", page)
             self.assertNotIn("Run all tests", page)
-            self.assertNotIn(json.loads((release_dir / "release.json").read_text())["revision"], page)
             self.assertNotIn("ExampleName", page)
             self.assertIn('src="gallery/workspace.png"', page)
+            self.assertIn("First release", page)
+            self.assertIn("Changed in this release", page)
+            self.assertIn("Show 1 unchanged views", page)
+            self.assertEqual(page.count("<figure class=\"gallery-figure"), site_release.EXPECTED_SCREENSHOTS)
+            self.assertEqual(page.count('href="gallery/'), site_release.EXPECTED_SCREENSHOTS)
+            self.assertIn('loading="lazy"', page)
+            self.assertIn("Screen tiles share one workspace view", page)
+            self.assertIn("Read install and migration notes", page)
+            self.assertNotIn("Launch and reconnect", page)
             self.assertIn("android-workspace/releases/download/v1.0.0/android-workspace-1.0.0-linux-x86_64.deb", page)
             self.assertIn("Support Shift-click to show multiple phone terminal panes", page)
+            self.assertTrue((output / "latest" / "index.html").is_file())
+            latest = (output / "latest" / "index.html").read_text(encoding="utf-8")
+            self.assertIn("../releases/1.0.0/", latest)
             self.assertNotIn('"phones"', (output / "releases.json").read_text(encoding="utf-8"))
             self.assertTrue((output / "releases" / "1.0.0" / "gallery" / "workspace.png").is_file())
             homepage = (output / "index.html").read_text(encoding="utf-8")
             self.assertNotIn("LATEST_RELEASE_META", homepage)
+            self.assertIn('href="latest/"', homepage)
             self.assertIn("android-workspace/releases/download/v1.0.0/", homepage)
             self.assertIn("View the full gallery and release notes", homepage)
             for name in site_release.SUPPLEMENTAL_ASSETS:
@@ -174,6 +205,7 @@ class SiteReleaseTests(unittest.TestCase):
             self.assertIn("Supported platform targets are Kali 2026.3 XFCE", markdown)
             self.assertIn("Support Shift-click to show multiple phone terminal panes", markdown)
             self.assertIn("Copyright © 2026 Android Workspace contributors", markdown)
+            self.assertIn("2 phones; Live device and workspace checks", markdown)
             atom = (output / "atom.xml").read_text(encoding="utf-8")
             self.assertIn("<feed", atom)
             self.assertIn("Android Workspace 1.0.0", atom)

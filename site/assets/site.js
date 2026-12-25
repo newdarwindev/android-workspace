@@ -20,7 +20,7 @@
       const list = document.querySelector('#downloads');
       if (list) list.innerHTML = latest.files.map((file) => `<article class="download-row"><span class="download-platform">${platformFor(file.name)}</span><span class="download-format">${labelFor(file.name)}${recommended(file.name) ? ' <span class="recommend-tag">Recommended</span>' : ''}</span><span class="download-integrity"><span>${formatSize(file.size)}</span><code title="SHA-256 ${esc(file.sha256)}">SHA-256 ${esc(file.sha256)}</code></span><a class="download-button" aria-label="Download ${esc(labelFor(file.name))} for ${platformFor(file.name)}" href="${assetHref(latest.version, file.name)}">↓</a></article>`).join('');
       const releaseLink = document.querySelector('#release-page-link');
-      if (releaseLink) releaseLink.href = `releases/${encodeURIComponent(latest.version)}/`;
+      if (releaseLink) releaseLink.href = 'latest/';
       const story = document.querySelector('#latest-story');
       if (story && latest.screenshots?.length) {
         const shots = latest.screenshots.slice(0, 3);
