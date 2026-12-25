@@ -1,0 +1,188 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import unittest
+import zlib
+
+from scripts import site_release
+
+
+def _chunk(kind: bytes, data: bytes) -> bytes:
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+
+def _png() -> bytes:
+    header = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", header) + _chunk(b"IDAT", zlib.compress(b"\x00\x21\x57\x36\xff")) + _chunk(b"IEND", b"")
+
+
+def make_release(root: Path, version: str = "1.0.0", revision: str | None = None) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    if revision is None:
+        revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[1], check=True, capture_output=True, text=True).stdout.strip()
+    (root / "screenshots").mkdir(exist_ok=True)
+    (root / "screenshots" / "workspace.png").write_bytes(_png())
+    suffixes = site_release.ASSET_SUFFIXES
+    manifest = {
+        "schema": 1,
+        "version": version,
+        "revision": revision,
+        "date": "2026-12-25",
+        "files": [
+            {"name": f"android-workspace-{version}-{suffix}", "sha256": f"{i + 1:064x}", "size": 123456 + i}
+            for i, suffix in enumerate(suffixes)
+        ],
+        "screenshots": [{
+            "path": "screenshots/workspace.png",
+            "platform": "Bazzite Desktop",
+            "scenario": "Four synthetic screens",
+            "caption": "A balanced multi-screen layout",
+            "alt": "Four fictional screen tiles with colored abstract previews and terminal panes.",
+        }],
+        "live_tests": [
+            {"platform": "Linux XFCE", "scenario": "Launch and reconnect", "phones": 2, "passed": True},
+            {"platform": "Bazzite Desktop", "scenario": "Touch and terminal panes", "phones": 2, "passed": True},
+            {"platform": "Windows", "scenario": "Scale and reconnect", "phones": 2, "passed": True},
+        ],
+    }
+    (root / "release.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return root
+
+
+class SiteReleaseTests(unittest.TestCase):
+    def test_validate_exact_release_contract_and_drop_phone_counts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            release_dir = make_release(Path(temp) / "public")
+            release = site_release.validate_release(release_dir)
+            self.assertEqual(release["version"], "1.0.0")
+            self.assertEqual(len(release["files"]), 5)
+            self.assertEqual(len(release["screenshots"]), 1)
+            self.assertEqual(len(release["live_tests"]), 3)
+            self.assertNotIn("phones", json.dumps(release))
+
+    def test_rejects_missing_assets_and_unsupported_filename(self):
+        with tempfile.TemporaryDirectory() as temp:
+            release_dir = make_release(Path(temp) / "public")
+            manifest_path = release_dir / "release.json"
+            manifest = json.loads(manifest_path.read_text())
+            manifest["files"].pop()
+            manifest_path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(site_release.ReleaseError, "exactly the five"):
+                site_release.validate_release(release_dir)
+            manifest["files"].append({"name": "android-workspace-1.0.0-anything.zip", "sha256": "0" * 64, "size": 1})
+            manifest_path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(site_release.ReleaseError, "unsupported"):
+                site_release.validate_release(release_dir)
+
+    def test_rejects_unsafe_paths_urls_and_non_png_screenshots(self):
+        with tempfile.TemporaryDirectory() as temp:
+            release_dir = make_release(Path(temp) / "public")
+            manifest_path = release_dir / "release.json"
+            manifest = json.loads(manifest_path.read_text())
+            manifest["screenshots"][0]["path"] = "screenshots/../workspace.png"
+            manifest_path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(site_release.ReleaseError, "unsafe path"):
+                site_release.validate_release(release_dir)
+            manifest["screenshots"][0]["path"] = "screenshots/workspace.png"
+            manifest["screenshots"][0]["caption"] = "Look at https://example.invalid"
+            manifest_path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(site_release.ReleaseError, "URL"):
+                site_release.validate_release(release_dir)
+            manifest["screenshots"][0]["caption"] = "A balanced multi-screen layout"
+            (release_dir / "screenshots" / "workspace.png").write_bytes(b"not a png")
+            manifest_path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(site_release.ReleaseError, "screenshot size"):
+                site_release.validate_release(release_dir)
+
+    def test_rejects_symlinked_screenshot_and_output_directories(self):
+        repo = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            release_dir = make_release(root / "public")
+            (release_dir / "screenshots" / "linked.png").symlink_to(release_dir / "screenshots" / "workspace.png")
+            manifest_path = release_dir / "release.json"
+            manifest = json.loads(manifest_path.read_text())
+            manifest["screenshots"][0]["path"] = "screenshots/linked.png"
+            manifest_path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(site_release.ReleaseError, "symlinks"):
+                site_release.validate_release(release_dir)
+
+            manifest["screenshots"][0]["path"] = "screenshots/workspace.png"
+            manifest_path.write_text(json.dumps(manifest))
+            output = root / "site"
+            output.mkdir()
+            (output / "assets").symlink_to(root, target_is_directory=True)
+            with self.assertRaisesRegex(site_release.ReleaseError, "symlinks"):
+                site_release.build_site(release_dir, output, repo=repo)
+
+    def test_rejects_failed_or_incomplete_live_platform_summary(self):
+        with tempfile.TemporaryDirectory() as temp:
+            release_dir = make_release(Path(temp) / "public")
+            manifest_path = release_dir / "release.json"
+            manifest = json.loads(manifest_path.read_text())
+            manifest["live_tests"][0]["passed"] = False
+            manifest_path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(site_release.ReleaseError, "must pass"):
+                site_release.validate_release(release_dir)
+
+    def test_restricted_curated_notes_reject_html_and_links(self):
+        with tempfile.TemporaryDirectory() as temp:
+            notes = Path(temp) / "notes.md"
+            notes.write_text("## Features\n- <script>alert(1)</script>\n", encoding="utf-8")
+            with self.assertRaisesRegex(site_release.ReleaseError, "markup"):
+                site_release._parse_notes(notes)
+            notes.write_text("## Features\n- Read more at https://example.invalid\n", encoding="utf-8")
+            with self.assertRaisesRegex(site_release.ReleaseError, "URL"):
+                site_release._parse_notes(notes)
+
+    def test_builds_release_page_gallery_archive_and_atom(self):
+        repo = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as temp:
+            release_dir = make_release(Path(temp) / "public")
+            output = Path(temp) / "site"
+            notes = repo / "docs" / "releases" / "1.0.0.md"
+            summary = site_release.build_site(release_dir, output, notes_file=notes, repo=repo)
+            page = (output / "releases" / "1.0.0" / "index.html").read_text(encoding="utf-8")
+            self.assertEqual(summary["files"], 5)
+            self.assertEqual(summary["screenshots"], 1)
+            self.assertIn("keep a backup of your per-user Android Workspace settings", page)
+            self.assertIn("Summary recorded for Bazzite Desktop, Linux XFCE, Windows", page)
+            self.assertIn("Features: 2 deduplicated changes.", page)
+            self.assertIn('src="gallery/workspace.png"', page)
+            self.assertIn("android-workspace/releases/download/v1.0.0/android-workspace-1.0.0-linux-x86_64.deb", page)
+            self.assertNotIn("Support Shift-click", page)
+            self.assertNotIn('"phones"', (output / "releases.json").read_text(encoding="utf-8"))
+            self.assertTrue((output / "releases" / "1.0.0" / "gallery" / "workspace.png").is_file())
+            homepage = (output / "index.html").read_text(encoding="utf-8")
+            self.assertNotIn("LATEST_RELEASE_META", homepage)
+            self.assertIn("android-workspace/releases/download/v1.0.0/", homepage)
+            self.assertIn("View the full gallery and release notes", homepage)
+            atom = (output / "atom.xml").read_text(encoding="utf-8")
+            self.assertIn("<feed", atom)
+            self.assertIn("Android Workspace 1.0.0", atom)
+            self.assertIn("https://newdarwindev.github.io/android-workspace/releases/1.0.0/", atom)
+            self.assertIn("Android Workspace 1.0.0", (output / "archive" / "index.html").read_text(encoding="utf-8"))
+
+    def test_previous_site_keeps_version_pages_and_archive_links(self):
+        repo = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            first_dir = make_release(root / "public-100", "1.0.0")
+            old_site = root / "old-site"
+            site_release.build_site(first_dir, old_site, notes_file=repo / "docs" / "releases" / "1.0.0.md", repo=repo)
+            second_dir = make_release(root / "public-101", "1.0.1")
+            new_site = root / "new-site"
+            site_release.build_site(second_dir, new_site, previous_site=old_site, repo=repo)
+            self.assertTrue((new_site / "releases" / "1.0.0" / "index.html").is_file())
+            self.assertTrue((new_site / "releases" / "1.0.1" / "index.html").is_file())
+            archive = (new_site / "archive" / "index.html").read_text(encoding="utf-8")
+            self.assertIn("1.0.1", archive)
+            self.assertIn("1.0.0", archive)
+
+
+if __name__ == "__main__":
+    unittest.main()
